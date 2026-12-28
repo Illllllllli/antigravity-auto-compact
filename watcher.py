@@ -33,7 +33,7 @@ I18N = {
         "popup_title": "Auto-compacting: {title} ({ctx_k}K)",
         "popup_sub_restore": "Sending {cmd} in {sec}s, then restoring your previous view...",
         "popup_sub_plain": "Sending {cmd} in {sec}s...",
-        "btn_cancel": "Cancel (Snooze {mins}m)",
+        "btn_cancel": "Cancel & Pause",
         "btn_now": "Run Now",
         "status_running": "Compacting {title}...",
         "status_running_sub": "Sending {cmd} via UI Automation, please wait...",
@@ -52,7 +52,7 @@ I18N = {
         "popup_title": "即将自动压缩：{title}（{ctx_k}K）",
         "popup_sub_restore": "{sec} 秒后切过去发送 {cmd}，完成后自动切回原对话...",
         "popup_sub_plain": "{sec} 秒后切到 Antigravity 发送 {cmd}...",
-        "btn_cancel": "取消本次 ({mins}分钟免打扰)",
+        "btn_cancel": "取消并暂停",
         "btn_now": "立即执行",
         "status_running": "正在执行压缩：{title}...",
         "status_running_sub": "正在发送 {cmd} 并切回原对话，请稍候...",
@@ -71,7 +71,7 @@ I18N = {
         "popup_title": "即將自動壓縮：{title}（{ctx_k}K）",
         "popup_sub_restore": "{sec} 秒後切換過去傳送 {cmd}，完成後自動切回原對話...",
         "popup_sub_plain": "{sec} 秒後切到 Antigravity 傳送 {cmd}...",
-        "btn_cancel": "取消本次 ({mins}分鐘免打擾)",
+        "btn_cancel": "取消並暫停",
         "btn_now": "立即執行",
         "status_running": "正在執行壓縮：{title}...",
         "status_running_sub": "正在傳送 {cmd} 並切回原對話，請稍候...",
@@ -162,7 +162,7 @@ def write_status(state: str, threshold: int, max_ctx: int = 0, compacted_count: 
 
 
 def run_ps(args):
-    exe_path = os.path.join(BASE_DIR, "UiaHelper.exe")
+    exe_path = os.path.join(SCRIPT_DIR, "UiaHelper.exe")
     if os.path.exists(exe_path):
         cmd = [exe_path] + args
     else:
@@ -564,9 +564,14 @@ def main():
                         title, ctx, countdown, cmd_text, cooldown, restore_view, lang, exec_fn=do_compact
                     )
                     if outcome == "cancel":
-                        log(f"Cancelled by user: {title} ({cid[:8]}), snoozing {cooldown}s")
-                        cooldown_until[cid] = time.time() + cooldown
-                        continue
+                        log(f"Cancelled by user: {title} ({cid[:8]}), entering paused state")
+                        try:
+                            with open(PAUSE_FLAG, "w", encoding="utf-8") as pf:
+                                pf.write("paused")
+                        except Exception:
+                            pass
+                        write_status("paused", threshold, max_ctx, compacted_count)
+                        break
 
                     if isinstance(out_tag, str) and (out_tag.startswith("OK:SENT") or out_tag.startswith("OK:FORCE_SENT")):
                         compacted_count += 1

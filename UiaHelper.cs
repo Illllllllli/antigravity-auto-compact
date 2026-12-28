@@ -619,6 +619,8 @@ namespace AntigravityAutoCompact
                         resultTag += "|restored=no(orig=" + oShort + ",cur=" + cShort + ")";
                     }
                 }
+                if (wasMinimized)
+                    Native.ShowWindow(hwnd, 6); // SW_MINIMIZE
                 Native.SetCursorPos(prevPt.X, prevPt.Y);
                 if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
                     Native.SetForegroundWindow(prevHwnd);

@@ -423,6 +423,9 @@ if ($Action -eq "compact") {
                 $resultTag = "$resultTag|restored=no(orig=$origShort,cur=$curShort)"
             }
         }
+        if ($wasMinimized) {
+            [Win32Helper]::ShowWindow($hwnd, 6) | Out-Null
+        }
         [Win32Helper]::SetCursorPos($prevPt.X, $prevPt.Y) | Out-Null
         if ($prevHwnd -ne [IntPtr]::Zero -and $prevHwnd -ne $hwnd) {
             [Win32Helper]::SetForegroundWindow($prevHwnd) | Out-Null
