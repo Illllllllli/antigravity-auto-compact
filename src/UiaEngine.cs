@@ -150,7 +150,6 @@ namespace AntigravityAutoCompact
     {
         private static readonly Regex CidUrlRegex = new Regex(@"/c/([0-9a-fA-F\-]{36})(?:[?#]|$)", RegexOptions.Compiled);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly Regex QueueTextRegex = new Regex(@"排队消息|排隊訊息|Queued", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately|^发送$|^傳送$|^Send$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlashSplitRegex = new Regex(@"^(/\S+)\s+(.+)$", RegexOptions.Compiled);
 
@@ -249,7 +248,7 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        private static bool ActivateLink(AutomationElement el, bool forceClick)
+        private static bool ActivateLink(AutomationElement el, bool forceClick, Rect winRect)
         {
             try
             {
@@ -257,7 +256,7 @@ namespace AntigravityAutoCompact
                 if (el.TryGetCurrentPattern(ScrollItemPattern.Pattern, out sp))
                 {
                     ((ScrollItemPattern)sp).ScrollIntoView();
-                    Thread.Sleep(50);
+                    Thread.Sleep(90);
                 }
             }
             catch { }
@@ -279,7 +278,9 @@ namespace AntigravityAutoCompact
             try
             {
                 Rect rect = el.Current.BoundingRectangle;
-                if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0 && rect.Y >= 0)
+                bool inWindow = !rect.IsEmpty && rect.Width > 0 && rect.Height > 0 &&
+                    rect.Y >= winRect.Top && rect.Bottom <= winRect.Bottom;
+                if (inWindow)
                 {
                     Native.ClickAt((int)(rect.X + rect.Width / 2.0), (int)(rect.Y + rect.Height / 2.0));
                     return true;
@@ -287,6 +288,18 @@ namespace AntigravityAutoCompact
             }
             catch { }
             return false;
+        }
+
+        private static bool FocusAndEnterLink(AutomationElement el)
+        {
+            try
+            {
+                el.SetFocus();
+                Thread.Sleep(80);
+                SendKeys.SendWait("{ENTER}");
+                return true;
+            }
+            catch { return false; }
         }
 
         private static bool WaitForActiveCid(AutomationElement root, string targetCid, int timeoutMs)
@@ -303,6 +316,10 @@ namespace AntigravityAutoCompact
 
         private static bool SwitchToConversation(AutomationElement root, string targetCid, AutomationElement cachedEl, int maxWaitMs)
         {
+            Rect winRect = Rect.Empty;
+            try { winRect = root.Current.BoundingRectangle; } catch { }
+
+            // Attempt 1: InvokePattern on cached or fresh element
             AutomationElement el = cachedEl;
             if (el == null)
             {
@@ -312,15 +329,20 @@ namespace AntigravityAutoCompact
             }
             if (el != null)
             {
-                if (ActivateLink(el, false) && WaitForActiveCid(root, targetCid, maxWaitMs))
+                if (ActivateLink(el, false, winRect) && WaitForActiveCid(root, targetCid, maxWaitMs))
                     return true;
             }
 
+            // Attempt 2: Fresh element -> SetFocus() (auto-scrolls offscreen links into view) + Enter
             var fresh2 = GetSidebarLinks(root);
             SidebarEntry entry2;
             if (fresh2.TryGetValue(targetCid, out entry2))
             {
-                if (ActivateLink(entry2.Element, true) && WaitForActiveCid(root, targetCid, maxWaitMs + 150))
+                if (FocusAndEnterLink(entry2.Element) && WaitForActiveCid(root, targetCid, maxWaitMs + 150))
+                    return true;
+
+                // Attempt 3: Direct mouse click if now inside visible window bounds
+                if (ActivateLink(entry2.Element, true, winRect) && WaitForActiveCid(root, targetCid, maxWaitMs + 150))
                     return true;
             }
             return false;
@@ -357,9 +379,8 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        private static bool TryForceSendButton(AutomationElement root, int timeoutMs)
+        private static bool TryForceSendButton(AutomationElement root, Rect inputRect, int timeoutMs)
         {
-            var txtCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
             var cr = new CacheRequest();
             cr.Add(AutomationElement.NameProperty);
@@ -370,52 +391,34 @@ namespace AntigravityAutoCompact
             {
                 try
                 {
-                    double queueY = -1;
                     using (cr.Activate())
                     {
-                        AutomationElementCollection texts = root.FindAll(TreeScope.Descendants, txtCond);
-                        foreach (AutomationElement tx in texts)
+                        AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                        foreach (AutomationElement b in btns)
                         {
-                            string tn = tx.Cached.Name ?? "";
-                            if (!QueueTextRegex.IsMatch(tn)) continue;
-                            Rect qr = tx.Cached.BoundingRectangle;
-                            if (!qr.IsEmpty && qr.Width > 0 && qr.Height > 0 && qr.Y > 0)
-                            {
-                                queueY = qr.Y;
-                                break;
-                            }
-                        }
-                    }
+                            string bn = b.Cached.Name ?? "";
+                            if (!ForceBtnRegex.IsMatch(bn)) continue;
+                            Rect r = b.Cached.BoundingRectangle;
+                            if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                            // Queued-message bar always sits directly ABOVE the chat input box
+                            if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
+                            if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
 
-                    if (queueY > 0)
-                    {
-                        using (cr.Activate())
-                        {
-                            AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
-                            foreach (AutomationElement b in btns)
+                            bool invoked = false;
+                            try
                             {
-                                string bn = b.Cached.Name ?? "";
-                                if (!ForceBtnRegex.IsMatch(bn)) continue;
-                                Rect r = b.Cached.BoundingRectangle;
-                                if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                                if (r.Y < queueY - 25 || r.Y > queueY + 150) continue;
-
-                                bool invoked = false;
-                                try
+                                object ip;
+                                if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
                                 {
-                                    object ip;
-                                    if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
-                                    {
-                                        ((InvokePattern)ip).Invoke();
-                                        invoked = true;
-                                    }
+                                    ((InvokePattern)ip).Invoke();
+                                    invoked = true;
                                 }
-                                catch { }
-                                if (!invoked)
-                                    Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
-                                Thread.Sleep(140);
-                                return true;
                             }
+                            catch { }
+                            if (!invoked)
+                                Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
+                            Thread.Sleep(140);
+                            return true;
                         }
                     }
                 }
@@ -485,7 +488,7 @@ namespace AntigravityAutoCompact
             int charDelayMs   = isFast ? 0   : 28;
             int slashWaitMs   = isFast ? 200 : 450;
             int enterWaitMs   = isFast ? 110 : 280;
-            int forcePollMs   = isFast ? 550 : 800;
+            int forcePollMs   = isFast ? 800 : 1000;
             int postHoldMs    = isFast ? 0   : 1800;
 
             if (switched)
@@ -563,7 +566,7 @@ namespace AntigravityAutoCompact
             string resultTag = "OK:SENT";
             if (forceSend)
             {
-                if (TryForceSendButton(root, forcePollMs))
+                if (TryForceSendButton(root, ir, forcePollMs))
                     resultTag = "OK:FORCE_SENT";
             }
 
