@@ -270,13 +270,16 @@ namespace AntigravityAutoCompact
                                     cfg.CommandText,
                                     cfg.SpeedMode != "visual",
                                     cfg.ForceSendQueued,
-                                    cfg.RestorePreviousView);
+                                    cfg.RestorePreviousView,
+                                    fp);
 
                                 Logger.Log(string.Format("Compact result for {0} ({1}): out='{2}'", targetTitle, cidShort, outTag));
                                 if (outTag.StartsWith("OK:FORCE_SENT"))
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_force"], Tag = outTag };
                                 if (outTag.StartsWith("OK:SENT"))
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_sent"], Tag = outTag };
+                                if (outTag.StartsWith("WARN:UNVERIFIED"))
+                                    return new CompactExecResult { Ok = false, Detail = tr["detail_unverified"], Tag = outTag };
                                 return new CompactExecResult { Ok = false, Detail = outTag, Tag = outTag };
                             };
 
@@ -315,6 +318,10 @@ namespace AntigravityAutoCompact
                                 CompactedCount++;
                                 _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
                                 NotifyStatus();
+                            }
+                            else if (tag.StartsWith("WARN:UNVERIFIED"))
+                            {
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(60);
                             }
                             else if (tag != "SKIP:CHANGED")
                             {

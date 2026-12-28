@@ -428,7 +428,7 @@ namespace AntigravityAutoCompact
             return false;
         }
 
-        public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView)
+        public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
         {
             string result = "ERR:UNKNOWN";
             Exception caught = null;
@@ -436,7 +436,7 @@ namespace AntigravityAutoCompact
             {
                 try
                 {
-                    result = RunCompact(cidLower, text, isFast, forceSend, restoreView);
+                    result = RunCompact(cidLower, text, isFast, forceSend, restoreView, transcriptPath);
                 }
                 catch (Exception ex)
                 {
@@ -451,12 +451,80 @@ namespace AntigravityAutoCompact
             return result;
         }
 
-        private static string RunCompact(string cidLower, string text, bool isFast, bool forceSend, bool restoreView)
+        private static long GetFileLengthSafe(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path)) return -1;
+                return new System.IO.FileInfo(path).Length;
+            }
+            catch { return -1; }
+        }
+
+        private static bool IsInputNonEmpty(AutomationElement inputEl)
+        {
+            try
+            {
+                object vp;
+                if (inputEl.TryGetCurrentPattern(ValuePattern.Pattern, out vp))
+                {
+                    string v = ((ValuePattern)vp).Current.Value;
+                    return !string.IsNullOrEmpty(v) && v.Trim().Length > 0;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect)
+        {
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.TreeScope = TreeScope.Element;
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                    foreach (AutomationElement b in btns)
+                    {
+                        string bn = b.Cached.Name ?? "";
+                        if (!ForceBtnRegex.IsMatch(bn)) continue;
+                        Rect r = b.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
+                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
+
+                        bool invoked = false;
+                        try
+                        {
+                            object ip;
+                            if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                            {
+                                ((InvokePattern)ip).Invoke();
+                                invoked = true;
+                            }
+                        }
+                        catch { }
+                        if (!invoked)
+                            Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string RunCompact(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
         {
             Process proc = FindAntigravityProcess();
             if (proc == null) return "ERR:WINDOW_NOT_FOUND";
 
             var totalSw = Stopwatch.StartNew();
+            long beforeLen = GetFileLengthSafe(transcriptPath);
             IntPtr hwnd = proc.MainWindowHandle;
             IntPtr prevHwnd = Native.GetForegroundWindow();
             Native.POINT prevPt;
@@ -486,9 +554,9 @@ namespace AntigravityAutoCompact
 
             int switchTimeout = isFast ? 500 : 900;
             int charDelayMs   = isFast ? 0   : 28;
-            int slashWaitMs   = isFast ? 200 : 450;
-            int enterWaitMs   = isFast ? 110 : 280;
-            int forcePollMs   = isFast ? 800 : 1000;
+            int slashWaitMs   = isFast ? 220 : 450;
+            int enterWaitMs   = isFast ? 140 : 280;
+            int verifyPollMs  = isFast ? 1600 : 2000;
             int postHoldMs    = isFast ? 0   : 1800;
 
             if (switched)
@@ -533,28 +601,19 @@ namespace AntigravityAutoCompact
             if (suffixText.Length > 0)
             {
                 try { Clipboard.SetText(suffixText); } catch { }
-                Thread.Sleep(35);
+                Thread.Sleep(45);
                 SendKeys.SendWait("^v");
-                Thread.Sleep(isFast ? 80 : 220);
+                Thread.Sleep(isFast ? 140 : 240);
                 SendKeys.SendWait("{ENTER}");
                 Thread.Sleep(enterWaitMs);
             }
-            else
+
+            // Closed-loop check 1: if input box still has text (lag ate Enter), re-press Enter up to 2 times
+            for (int retry = 0; retry < 2; retry++)
             {
-                try
-                {
-                    object vp;
-                    if (inputEl.TryGetCurrentPattern(ValuePattern.Pattern, out vp))
-                    {
-                        string remain = ((ValuePattern)vp).Current.Value;
-                        if (!string.IsNullOrEmpty(remain) && remain.Trim().Length > 0)
-                        {
-                            SendKeys.SendWait("{ENTER}");
-                            Thread.Sleep(enterWaitMs);
-                        }
-                    }
-                }
-                catch { }
+                if (!IsInputNonEmpty(inputEl)) break;
+                SendKeys.SendWait("{ENTER}");
+                Thread.Sleep(180);
             }
 
             try
@@ -563,12 +622,38 @@ namespace AntigravityAutoCompact
             }
             catch { }
 
-            string resultTag = "OK:SENT";
-            if (forceSend)
+            // Closed-loop check 2: poll transcript.jsonl byte growth (ground truth) AND click queued force-send if needed
+            bool verified = false;
+            bool forceClicked = false;
+            var verifySw = Stopwatch.StartNew();
+            while (verifySw.ElapsedMilliseconds < verifyPollMs)
             {
-                if (TryForceSendButton(root, ir, forcePollMs))
-                    resultTag = "OK:FORCE_SENT";
+                if (beforeLen >= 0 && GetFileLengthSafe(transcriptPath) > beforeLen)
+                {
+                    verified = true;
+                    break;
+                }
+                if (forceSend && !forceClicked)
+                {
+                    if (TryClickForceSendOnce(root, ir))
+                    {
+                        forceClicked = true;
+                        Thread.Sleep(180);
+                        continue;
+                    }
+                }
+                Thread.Sleep(70);
             }
+            if (!verified && beforeLen >= 0 && GetFileLengthSafe(transcriptPath) > beforeLen)
+                verified = true;
+
+            string resultTag;
+            if (verified)
+                resultTag = forceClicked ? "OK:FORCE_SENT|verified=yes" : "OK:SENT|verified=yes";
+            else if (beforeLen < 0)
+                resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
+            else
+                resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : "WARN:UNVERIFIED";
 
             if (restoreView)
             {
