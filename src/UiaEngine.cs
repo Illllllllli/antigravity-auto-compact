@@ -1,19 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Forms;
-
-[assembly: AssemblyTitle("Antigravity Auto-Compact UIA Helper")]
-[assembly: AssemblyProduct("Antigravity Auto-Compact")]
-[assembly: AssemblyCompany("Illli")]
-[assembly: AssemblyVersion("1.0.3.0")]
 
 namespace AntigravityAutoCompact
 {
@@ -124,10 +117,10 @@ namespace AntigravityAutoCompact
                     ushort scan = (ushort)text[i];
                     batch[i * 2].type = 1;
                     batch[i * 2].U.ki.wScan = scan;
-                    batch[i * 2].U.ki.dwFlags = 0x0004; // KEYEVENTF_UNICODE
+                    batch[i * 2].U.ki.dwFlags = 0x0004;
                     batch[i * 2 + 1].type = 1;
                     batch[i * 2 + 1].U.ki.wScan = scan;
-                    batch[i * 2 + 1].U.ki.dwFlags = 0x0004 | 0x0002; // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                    batch[i * 2 + 1].U.ki.dwFlags = 0x0004 | 0x0002;
                 }
                 SendInput((uint)batch.Length, batch, cbSize);
                 return;
@@ -153,77 +146,12 @@ namespace AntigravityAutoCompact
         public AutomationElement Element;
     }
 
-    internal static class Program
+    internal static class UiaEngine
     {
         private static readonly Regex CidUrlRegex = new Regex(@"/c/([0-9a-fA-F\-]{36})(?:[?#]|$)", RegexOptions.Compiled);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlashSplitRegex = new Regex(@"^(/\S+)\s+(.+)$", RegexOptions.Compiled);
-
-        [STAThread]
-        private static int Main(string[] args)
-        {
-            Console.OutputEncoding = Encoding.UTF8;
-            Native.EnableDpiAwareness();
-
-            string action = "";
-            string cid = "";
-            string text = "/compact";
-            string speedMode = "fast";
-            bool forceSend = true;
-            bool restoreView = true;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string key = args[i].TrimStart('-').ToLowerInvariant();
-                string val = (i + 1 < args.Length) ? args[i + 1] : "";
-                switch (key)
-                {
-                    case "action": action = val.ToLowerInvariant(); i++; break;
-                    case "cid": cid = val.ToLowerInvariant(); i++; break;
-                    case "text": text = val; i++; break;
-                    case "speedmode": speedMode = val.ToLowerInvariant(); i++; break;
-                    case "forcesend": forceSend = (val != "0" && !val.Equals("false", StringComparison.OrdinalIgnoreCase)); i++; break;
-                    case "restoreview": restoreView = (val != "0" && !val.Equals("false", StringComparison.OrdinalIgnoreCase)); i++; break;
-                }
-            }
-
-            if (speedMode != "visual") speedMode = "fast";
-
-            Process proc = FindAntigravityProcess();
-            if (proc == null)
-            {
-                if (action == "list")
-                {
-                    Console.WriteLine("{}");
-                    return 0;
-                }
-                Console.Error.WriteLine("Antigravity window not found");
-                return 1;
-            }
-
-            AutomationElement root = AutomationElement.FromHandle(proc.MainWindowHandle);
-
-            if (action == "list")
-            {
-                var links = GetSidebarLinks(root);
-                Console.WriteLine(SerializeMap(links));
-                return 0;
-            }
-
-            if (action == "compact")
-            {
-                if (string.IsNullOrEmpty(cid))
-                {
-                    Console.Error.WriteLine("Cid is required");
-                    return 1;
-                }
-                return RunCompact(proc, root, cid, text, speedMode == "fast", forceSend, restoreView);
-            }
-
-            Console.Error.WriteLine("Unknown action: " + action);
-            return 1;
-        }
 
         private static Process FindAntigravityProcess()
         {
@@ -236,6 +164,22 @@ namespace AntigravityAutoCompact
                 catch { }
             }
             return null;
+        }
+
+        public static Dictionary<string, string> GetSidebarMap()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Process proc = FindAntigravityProcess();
+            if (proc == null) return map;
+            try
+            {
+                AutomationElement root = AutomationElement.FromHandle(proc.MainWindowHandle);
+                var links = GetSidebarLinks(root);
+                foreach (var kv in links)
+                    map[kv.Key] = kv.Value.Title;
+            }
+            catch { }
+            return map;
         }
 
         private static Dictionary<string, SidebarEntry> GetSidebarLinks(AutomationElement root)
@@ -358,7 +302,6 @@ namespace AntigravityAutoCompact
 
         private static bool SwitchToConversation(AutomationElement root, string targetCid, AutomationElement cachedEl, int maxWaitMs)
         {
-            // Attempt 1: InvokePattern on cached or fresh element
             AutomationElement el = cachedEl;
             if (el == null)
             {
@@ -372,7 +315,6 @@ namespace AntigravityAutoCompact
                     return true;
             }
 
-            // Attempt 2: Re-query fresh element and click directly
             var fresh2 = GetSidebarLinks(root);
             SidebarEntry entry2;
             if (fresh2.TryGetValue(targetCid, out entry2))
@@ -460,8 +402,34 @@ namespace AntigravityAutoCompact
             return false;
         }
 
-        private static int RunCompact(Process proc, AutomationElement root, string cidLower, string text, bool isFast, bool forceSend, bool restoreView)
+        public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView)
         {
+            string result = "ERR:UNKNOWN";
+            Exception caught = null;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    result = RunCompact(cidLower, text, isFast, forceSend, restoreView);
+                }
+                catch (Exception ex)
+                {
+                    caught = ex;
+                }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(25000);
+            if (caught != null) return "ERR:" + caught.Message;
+            return result;
+        }
+
+        private static string RunCompact(string cidLower, string text, bool isFast, bool forceSend, bool restoreView)
+        {
+            Process proc = FindAntigravityProcess();
+            if (proc == null) return "ERR:WINDOW_NOT_FOUND";
+
             var totalSw = Stopwatch.StartNew();
             IntPtr hwnd = proc.MainWindowHandle;
             IntPtr prevHwnd = Native.GetForegroundWindow();
@@ -477,13 +445,11 @@ namespace AntigravityAutoCompact
             Native.SetForegroundWindow(hwnd);
             Thread.Sleep(isFast ? 80 : 180);
 
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
             var links = GetSidebarLinks(root);
             SidebarEntry targetEntry;
             if (!links.TryGetValue(cidLower, out targetEntry))
-            {
-                Console.WriteLine("SKIP:NOT_IN_SIDEBAR");
-                return 0;
-            }
+                return "SKIP:NOT_IN_SIDEBAR";
 
             string origCid = GetActiveConversationId(root);
             AutomationElement origEl = null;
@@ -502,19 +468,12 @@ namespace AntigravityAutoCompact
             if (switched)
             {
                 if (!SwitchToConversation(root, cidLower, targetEntry.Element, switchTimeout))
-                {
-                    Console.WriteLine("SKIP:SWITCH_FAILED");
-                    return 0;
-                }
+                    return "SKIP:SWITCH_FAILED";
                 if (!isFast) Thread.Sleep(350);
             }
 
             AutomationElement inputEl = WaitForChatInput(root, 800);
-            if (inputEl == null)
-            {
-                Console.WriteLine("ERR:INPUT_NOT_FOUND");
-                return 2;
-            }
+            if (inputEl == null) return "ERR:INPUT_NOT_FOUND";
 
             Rect ir = inputEl.Current.BoundingRectangle;
             Native.ClickAt((int)(ir.X + ir.Width / 2.0), (int)(ir.Y + ir.Height / 2.0));
@@ -536,7 +495,6 @@ namespace AntigravityAutoCompact
                 suffixText = sm.Groups[2].Value;
             }
 
-            // Step 1: Clear input -> batched Unicode SendInput "/compact" -> wait for slash menu -> Enter
             SendKeys.SendWait("^a");
             Thread.Sleep(25);
             SendKeys.SendWait("{BACKSPACE}");
@@ -546,7 +504,6 @@ namespace AntigravityAutoCompact
             SendKeys.SendWait("{ENTER}");
             Thread.Sleep(enterWaitMs);
 
-            // Step 2: Paste suffix if present -> Enter
             if (suffixText.Length > 0)
             {
                 try { Clipboard.SetText(suffixText); } catch { }
@@ -594,9 +551,7 @@ namespace AntigravityAutoCompact
                 {
                     bool restored = false;
                     if (!string.IsNullOrEmpty(origCid))
-                    {
                         restored = SwitchToConversation(root, origCid, origEl, 650);
-                    }
                     if (!restored)
                     {
                         SendKeys.SendWait("%{LEFT}");
@@ -627,47 +582,7 @@ namespace AntigravityAutoCompact
             }
 
             resultTag += "|ms=" + totalSw.ElapsedMilliseconds;
-            Console.WriteLine(resultTag);
-            return 0;
-        }
-
-        private static string EscapeJson(string s)
-        {
-            if (s == null) return "";
-            var sb = new StringBuilder(s.Length + 8);
-            foreach (char c in s)
-            {
-                switch (c)
-                {
-                    case '"': sb.Append("\\\""); break;
-                    case '\\': sb.Append("\\\\"); break;
-                    case '\b': sb.Append("\\b"); break;
-                    case '\f': sb.Append("\\f"); break;
-                    case '\n': sb.Append("\\n"); break;
-                    case '\r': sb.Append("\\r"); break;
-                    case '\t': sb.Append("\\t"); break;
-                    default:
-                        if (c < 32) sb.AppendFormat("\\u{0:x4}", (int)c);
-                        else sb.Append(c);
-                        break;
-                }
-            }
-            return sb.ToString();
-        }
-
-        private static string SerializeMap(Dictionary<string, SidebarEntry> map)
-        {
-            var sb = new StringBuilder();
-            sb.Append('{');
-            bool first = true;
-            foreach (var kv in map)
-            {
-                if (!first) sb.Append(',');
-                first = false;
-                sb.Append('"').Append(EscapeJson(kv.Key)).Append("\":\"").Append(EscapeJson(kv.Value.Title)).Append('"');
-            }
-            sb.Append('}');
-            return sb.ToString();
+            return resultTag;
         }
     }
 }

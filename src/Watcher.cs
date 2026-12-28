@@ -1,0 +1,337 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace AntigravityAutoCompact
+{
+    internal sealed class TranscriptInfo
+    {
+        public int CtxTokens;
+        public bool IsIdle;
+        public double MtimeAgeSec;
+    }
+
+    internal sealed class CandidateItem
+    {
+        public int CtxTokens;
+        public string Cid;
+        public double MtimeAgeSec;
+    }
+
+    internal sealed class WatcherService
+    {
+        private static readonly string BrainDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gemini", "antigravity", "brain");
+
+        private readonly Control _uiHost;
+        private readonly Action _onStatusChanged;
+        private readonly Dictionary<string, DateTime> _cooldownUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private volatile bool _stopRequested;
+        private volatile bool _paused;
+        private Thread _thread;
+
+        public bool IsPaused
+        {
+            get { return _paused; }
+            set
+            {
+                _paused = value;
+                NotifyStatus();
+            }
+        }
+
+        public int MaxCtxK { get; private set; }
+        public int CompactedCount { get; private set; }
+        public string LastScan { get; private set; }
+
+        public WatcherService(Control uiHost, Action onStatusChanged)
+        {
+            _uiHost = uiHost;
+            _onStatusChanged = onStatusChanged;
+            LastScan = "";
+        }
+
+        public void Start()
+        {
+            _stopRequested = false;
+            _thread = new Thread(RunLoop) { IsBackground = true };
+            _thread.Start();
+        }
+
+        public void Stop()
+        {
+            _stopRequested = true;
+        }
+
+        private void NotifyStatus()
+        {
+            try
+            {
+                if (_uiHost != null && !_uiHost.IsDisposed && _uiHost.IsHandleCreated)
+                    _uiHost.BeginInvoke(_onStatusChanged);
+            }
+            catch { }
+        }
+
+        public static TranscriptInfo InspectTranscript(string fp, int minIdleSec)
+        {
+            try
+            {
+                var fi = new FileInfo(fp);
+                if (!fi.Exists) return null;
+                double mtimeAge = (DateTime.UtcNow - fi.LastWriteTimeUtc).TotalSeconds;
+                if (mtimeAge > 12 * 3600) return null;
+
+                string raw;
+                using (var fs = new FileStream(fp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Length > 65536)
+                    {
+                        fs.Seek(-65536, SeekOrigin.End);
+                        // Skip partial first line
+                        int b;
+                        while ((b = fs.ReadByte()) != -1 && b != '\n') { }
+                    }
+                    using (var sr = new StreamReader(fs, Encoding.UTF8, true))
+                        raw = sr.ReadToEnd();
+                }
+
+                string[] rawLines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                if (rawLines.Length == 0) return null;
+
+                var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                Dictionary<string, object> lastObj = null;
+                int lastCtx = 0;
+
+                int startIdx = Math.Max(0, rawLines.Length - 20);
+                for (int i = rawLines.Length - 1; i >= startIdx; i--)
+                {
+                    string ln = rawLines[i].Trim();
+                    if (ln.Length == 0) continue;
+                    Dictionary<string, object> obj = null;
+                    try { obj = ser.Deserialize<Dictionary<string, object>>(ln); }
+                    catch { continue; }
+                    if (obj == null) continue;
+
+                    if (lastObj == null) lastObj = obj;
+
+                    object typeVal;
+                    if (lastCtx == 0 && obj.TryGetValue("type", out typeVal) && "PLANNER_RESPONSE".Equals(typeVal as string))
+                    {
+                        int inp = GetJsonInt(obj, "input_tokens");
+                        int ca = GetJsonInt(obj, "cache_read_tokens");
+                        if (inp + ca > 0) lastCtx = inp + ca;
+                    }
+
+                    if (lastObj != null && lastCtx > 0) break;
+                }
+
+                if (lastObj == null || lastCtx == 0) return null;
+
+                object lastType, lastStatus, toolCalls;
+                bool hasTools = false;
+                if (lastObj.TryGetValue("tool_calls", out toolCalls) && toolCalls != null)
+                {
+                    var arr = toolCalls as object[];
+                    if (arr != null && arr.Length > 0) hasTools = true;
+                    var list = toolCalls as System.Collections.ICollection;
+                    if (list != null && list.Count > 0) hasTools = true;
+                }
+
+                bool isIdle =
+                    lastObj.TryGetValue("type", out lastType) && "PLANNER_RESPONSE".Equals(lastType as string) &&
+                    lastObj.TryGetValue("status", out lastStatus) && "DONE".Equals(lastStatus as string) &&
+                    !hasTools &&
+                    mtimeAge >= minIdleSec;
+
+                return new TranscriptInfo
+                {
+                    CtxTokens = lastCtx,
+                    IsIdle = isIdle,
+                    MtimeAgeSec = mtimeAge
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static int GetJsonInt(Dictionary<string, object> obj, string key)
+        {
+            object v;
+            if (!obj.TryGetValue(key, out v) || v == null) return 0;
+            int n;
+            return int.TryParse(v.ToString(), out n) ? n : 0;
+        }
+
+        private void SleepInterruptible(int seconds)
+        {
+            for (int i = 0; i < seconds * 5 && !_stopRequested; i++)
+                Thread.Sleep(200);
+        }
+
+        private void RunLoop()
+        {
+            AppConfig initCfg = AppConfig.Load();
+            string initLang = I18n.DetectLang(initCfg.Language);
+            Logger.Log(string.Format(
+                "Watcher started (v2.0 native C#) | lang={0} | threshold={1}K | interval={2}s | countdown={3}s | cmd='{4}'",
+                initLang, initCfg.ThresholdTokens / 1000, initCfg.PollIntervalSec, initCfg.CountdownSec, initCfg.CommandText));
+
+            while (!_stopRequested)
+            {
+                AppConfig cfg = AppConfig.Load();
+                string lang = I18n.DetectLang(cfg.Language);
+                var tr = I18n.Get(lang);
+
+                try
+                {
+                    if (_paused)
+                    {
+                        LastScan = DateTime.Now.ToString("HH:mm:ss");
+                        NotifyStatus();
+                        SleepInterruptible(2);
+                        continue;
+                    }
+
+                    DateTime now = DateTime.UtcNow;
+                    var candidates = new List<CandidateItem>();
+                    int maxCtx = 0;
+
+                    if (Directory.Exists(BrainDir))
+                    {
+                        foreach (string dir in Directory.GetDirectories(BrainDir))
+                        {
+                            string fp = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                            if (!File.Exists(fp)) continue;
+
+                            string cid = Path.GetFileName(dir).ToLowerInvariant();
+                            var info = InspectTranscript(fp, cfg.MinIdleSec);
+                            if (info == null) continue;
+
+                            if (info.CtxTokens > maxCtx) maxCtx = info.CtxTokens;
+
+                            DateTime until;
+                            if (_cooldownUntil.TryGetValue(cid, out until) && until > now) continue;
+
+                            if (info.CtxTokens >= cfg.ThresholdTokens && info.IsIdle)
+                            {
+                                candidates.Add(new CandidateItem
+                                {
+                                    CtxTokens = info.CtxTokens,
+                                    Cid = cid,
+                                    MtimeAgeSec = info.MtimeAgeSec
+                                });
+                            }
+                        }
+                    }
+
+                    MaxCtxK = maxCtx / 1000;
+                    LastScan = DateTime.Now.ToString("HH:mm:ss");
+                    NotifyStatus();
+
+                    if (candidates.Count > 0)
+                    {
+                        var sidebar = UiaEngine.GetSidebarMap();
+                        candidates.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+
+                        foreach (var cand in candidates)
+                        {
+                            if (_stopRequested || _paused) break;
+                            string title;
+                            if (!sidebar.TryGetValue(cand.Cid, out title)) continue;
+
+                            string cidShort = cand.Cid.Substring(0, Math.Min(8, cand.Cid.Length));
+                            Logger.Log(string.Format("Candidate: {0} ({1}) ctx={2}K idle={3:F0}s",
+                                title, cidShort, cand.CtxTokens / 1000, cand.MtimeAgeSec));
+
+                            string targetCid = cand.Cid;
+                            string targetTitle = title;
+
+                            Func<CompactExecResult> execFn = () =>
+                            {
+                                string fp = Path.Combine(BrainDir, targetCid, ".system_generated", "logs", "transcript.jsonl");
+                                var recheck = InspectTranscript(fp, cfg.MinIdleSec);
+                                if (recheck == null || !recheck.IsIdle || recheck.CtxTokens < cfg.ThresholdTokens)
+                                {
+                                    Logger.Log(string.Format("Skipped after recheck (state changed): {0} ({1})", targetTitle, cidShort));
+                                    return new CompactExecResult { Ok = false, Detail = tr["detail_changed"], Tag = "SKIP:CHANGED" };
+                                }
+
+                                string outTag = UiaEngine.RunCompactOnSta(
+                                    targetCid,
+                                    cfg.CommandText,
+                                    cfg.SpeedMode != "visual",
+                                    cfg.ForceSendQueued,
+                                    cfg.RestorePreviousView);
+
+                                Logger.Log(string.Format("Compact result for {0} ({1}): out='{2}'", targetTitle, cidShort, outTag));
+                                if (outTag.StartsWith("OK:FORCE_SENT"))
+                                    return new CompactExecResult { Ok = true, Detail = tr["detail_force"], Tag = outTag };
+                                if (outTag.StartsWith("OK:SENT"))
+                                    return new CompactExecResult { Ok = true, Detail = tr["detail_sent"], Tag = outTag };
+                                return new CompactExecResult { Ok = false, Detail = outTag, Tag = outTag };
+                            };
+
+                            bool cancelled = false;
+                            CompactExecResult execRes = null;
+
+                            // Show popup modally on UI thread
+                            _uiHost.Invoke((Action)(() =>
+                            {
+                                using (var popup = new PopupForm(
+                                    targetTitle,
+                                    cand.CtxTokens,
+                                    cfg.CountdownSec,
+                                    cfg.CommandText,
+                                    cfg.RestorePreviousView,
+                                    tr,
+                                    execFn))
+                                {
+                                    popup.ShowDialog();
+                                    cancelled = popup.Cancelled;
+                                    execRes = popup.ExecResult;
+                                }
+                            }));
+
+                            if (cancelled)
+                            {
+                                Logger.Log(string.Format("Cancelled by user: {0} ({1}), entering paused state", targetTitle, cidShort));
+                                _paused = true;
+                                NotifyStatus();
+                                break;
+                            }
+
+                            string tag = (execRes != null && execRes.Tag != null) ? execRes.Tag : "";
+                            if (tag.StartsWith("OK:SENT") || tag.StartsWith("OK:FORCE_SENT"))
+                            {
+                                CompactedCount++;
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
+                                NotifyStatus();
+                            }
+                            else if (tag != "SKIP:CHANGED")
+                            {
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(180);
+                            }
+
+                            SleepInterruptible(2);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log("Loop error: " + ex.Message);
+                }
+
+                SleepInterruptible(cfg.PollIntervalSec);
+            }
+        }
+    }
+}

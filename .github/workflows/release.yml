@@ -15,35 +15,37 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build AntigravityAutoCompact.exe
+      - name: Build standalone AntigravityAutoCompact.exe
         shell: cmd
         run: build.bat
 
       - name: Package zip
         shell: pwsh
         run: |
-          Compress-Archive -Path AntigravityAutoCompact.exe, UiaHelper.exe, watcher.py, uia_helper.ps1, config.json, README.md, README.zh-CN.md, README.zh-TW.md, LICENSE -DestinationPath antigravity-auto-compact-win64.zip
+          Compress-Archive -Path AntigravityAutoCompact.exe, config.json, README.md, README.zh-CN.md, README.zh-TW.md, LICENSE -DestinationPath antigravity-auto-compact-win64.zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           body: |
-            ## 🚀 Quick Start (Windows 10/11)
+            ## 🚀 Zero-Dependency Single `.exe` (Windows 10/11)
 
-            1. Download **`antigravity-auto-compact-win64.zip`** from **Assets** below and unzip it to any folder.
-            2. Make sure **Python 3** is installed (`winget install Python.Python.3.12`, or install from [python.org](https://www.python.org/downloads/) with **"Add Python to PATH"** checked).
-            3. Double-click **`AntigravityAutoCompact.exe`** — a green **`C`** icon will appear in your system tray (no compilation needed).
+            **No Python, no Node.js, no runtime install required!**
+            1. Download **`AntigravityAutoCompact.exe`** directly from **Assets** below (or `antigravity-auto-compact-win64.zip` if you also want the docs).
+            2. Double-click **`AntigravityAutoCompact.exe`** — a green **`C`** icon appears in your system tray (`config.json` is auto-created on first run).
 
-            ## 🇨🇳 快速上手（简体中文）
+            ## 🇨🇳 零依赖单文件绿色版（简体中文）
 
-            1. 在下方 **Assets** 下载 **`antigravity-auto-compact-win64.zip`** 并解压到任意目录。
-            2. 确保已安装 **Python 3**（没有可在终端运行 `winget install Python.Python.3.12`，或到 [python.org](https://www.python.org/downloads/) 安装并勾选 **Add Python to PATH**）。
-            3. 直接双击 **`AntigravityAutoCompact.exe`** 即可使用（无需编译），右下角托盘会出现绿色 **`C`** 图标。
+            **无需 Python、无需 Node.js、无需安装任何运行库！**
+            1. 在下方 **Assets** 中直接下载 **`AntigravityAutoCompact.exe`**（仅 ~48 KB，或下载 zip 压缩包）。
+            2. 双击 **`AntigravityAutoCompact.exe`** 即可运行，右下角托盘出现绿色 **`C`** 图标（首次运行自动生成 `config.json`）。
 
-            ## 🇹🇼 快速上手（繁體中文）
+            ## 🇹🇼 零相依單檔綠色版（繁體中文）
 
-            1. 在下方 **Assets** 下載 **`antigravity-auto-compact-win64.zip`** 並解壓縮至任意資料夾。
-            2. 確認已安裝 **Python 3**（沒有可在終端執行 `winget install Python.Python.3.12`，或至 [python.org](https://www.python.org/downloads/) 安裝並勾選 **Add Python to PATH**）。
-            3. 直接雙擊 **`AntigravityAutoCompact.exe`** 即可啟動（無需編譯），系統匣會出現綠色 **`C`** 圖示。
-          files: antigravity-auto-compact-win64.zip
+            **無需 Python、無需 Node.js、無需安裝任何執行環境！**
+            1. 在下方 **Assets** 直接下載 **`AntigravityAutoCompact.exe`**（約 48 KB，或下載 zip 壓縮檔）。
+            2. 雙擊 **`AntigravityAutoCompact.exe`** 即可啟動，系統匣會出現綠色 **`C`** 圖示（首次執行會自動建立 `config.json`）。
+          files: |
+            AntigravityAutoCompact.exe
+            antigravity-auto-compact-win64.zip

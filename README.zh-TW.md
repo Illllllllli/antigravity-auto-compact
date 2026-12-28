@@ -21,39 +21,41 @@
 
 - **零額度本地監控**：每 30 秒僅讀取本地 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` 尾端，不呼叫任何模型。
 - **依 UUID 精準定位**：透過 Windows 原生 UI Automation 讀取側邊欄連結的對話 UUID，即使不同專案有同名對話也絕不點錯。
-- **提前 5 秒不搶焦提醒**：右下角置頂彈出高解析度深色倒數卡片，不搶奪目前輸入焦點，隨時可點選 **取消本次（15 分鐘免打擾）** 或 **立即執行**。
-- **真正觸發 `/compact`（不受中文輸入法影響）**：透過 Win32 原生 `SendInput` (`KEYEVENTF_UNICODE`) 逐字輸入 `/compact` 並按 Enter 鎖定斜線指令，絕不會被中文輸入法把 `/` 打成 `、` 或變成純文字。
+- **提前 5 秒不搶焦提醒 + 執行中狀態回饋**：右下角置頂彈出原生高解析度深色倒數卡片（不搶鍵盤焦點），執行期間持續顯示進度並於完成後提示關閉，隨時可點選 **取消並暫停** 或 **立即執行**。
+- **真正觸發 `/compact`（不受中文輸入法影響）**：透過 Win32 原生 `SendInput` (`KEYEVENTF_UNICODE`) 注入 `/compact` 並按 Enter 鎖定斜線指令，絕不會被中文輸入法把 `/` 打成 `、` 或變成純文字。
 - **排隊自動強制傳送**：遇到背景等待（`>_`）導致訊息進入「排隊訊息」時，可選擇自動點擊強制傳送按鈕。
-- **無縫切回原畫面**：傳送完成後自動切回你原本查看的對話、原本的前景視窗（如 Unity / Blender / 瀏覽器）與原本的滑鼠座標。
-- **原生 14 KB 系統匣程式**：支援高 DPI（Per-Monitor DPI v2）、深色右鍵選單、自動適配 **English / 简体中文 / 繁體中文**、設定檔熱重載與一鍵開機自動啟動。
+- **無縫切回原畫面**：傳送完成後依精準 UUID 驗證切回原對話、還原原前景視窗（如 Unity / Blender / 瀏覽器）與滑鼠座標；若原 Antigravity 為最小化狀態也會自動縮回。
+- **單檔 ~48 KB 零相依綠色版**：純原生 C# 撰寫（直接使用 Windows 10/11 內建的 .NET Framework 4.x，**無需 Python、無需 Node、無需任何執行環境**），支援高 DPI（Per-Monitor DPI v2）、深色右鍵選單、三語自動適配、**極速無感 / 可見確認**一鍵切換與開機自動啟動。
 
 ---
 
 ## 系統需求
 
-- Windows 10 / 11
-- Python 3.8+（需有 `pythonw.exe`，僅使用標準函式庫，**不需 `pip install`**）
-- Windows PowerShell 5.1（系統內建）
+- **Windows 10 / 11** —— 就這樣！（無需安裝 Python 或任何執行環境）
 
 ---
 
 ## 快速開始
 
-1. 下載或複製本儲存庫：
+### 方式一：直接下載單檔執行（推薦）
+1. 前往 [Releases](https://github.com/Illllllllli/antigravity-auto-compact/releases/latest) 直接下載 **`AntigravityAutoCompact.exe`**（約 48 KB）。
+2. 雙擊執行即可（首次啟動會自動於同資料夾建立 `config.json`）。
+
+### 方式二：從原始碼一鍵編譯
+1. 複製本儲存庫並執行 `.\build.bat`（使用 Windows 內建 `.NET` 編譯器，約 1 秒）：
    ```powershell
    git clone https://github.com/Illllllllli/antigravity-auto-compact.git
    cd antigravity-auto-compact
-   ```
-2. 一鍵編譯原生系統匣執行檔（使用 Windows 內建 `.NET` 編譯器，約 1 秒）：
-   ```powershell
    .\build.bat
    ```
-3. 雙擊執行 `AntigravityAutoCompact.exe`。
-4. 在工作列右下角綠色 **`C`** 圖示上按右鍵即可：
-   - 查看目前最高上下文與已壓縮次數
-   - 測試 5 秒倒數提醒彈窗
-   - 開啟並編輯 `config.json`（儲存後自動熱生效）
-   - 切換 **開機自動啟動**
+2. 雙擊執行 `AntigravityAutoCompact.exe`。
+
+在工作列右下角綠色 **`C`** 圖示上按右鍵即可：
+- 查看目前最高上下文與已壓縮次數
+- 一鍵切換 **極速無感 / 可見確認** 模式
+- 測試 5 秒倒數提醒彈窗
+- 開啟並編輯 `config.json`（儲存後自動熱生效）
+- 切換 **開機自動啟動**
 
 > **小技巧**：可直接把綠色 **`C`** 圖示從 `^` 折疊區拖曳到外部工作列，或在 **設定 → 個人化 → 工作列 → 其他系統匣圖示** 中開啟 **`Antigravity Auto-Compact`**。
 
