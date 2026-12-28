@@ -72,6 +72,7 @@
   "countdown_sec": 5,
   "cooldown_sec": 900,
   "command_text": "/compact",
+  "speed_mode": "fast",
   "force_send_queued": true,
   "restore_previous_view": true
 }
@@ -86,6 +87,7 @@
 | `countdown_sec` | 操作前端前的倒计时提醒秒数（默认 `5`） |
 | `cooldown_sec` | 单线程压缩或取消后的免打扰冷却秒数（默认 `900`） |
 | `command_text` | 发送的斜杠指令（如 `"/compact"` 或 `"/compact 已压缩"`） |
+| `speed_mode` | `"fast"`（极速无感，发完秒切回）或 `"visual"`（可见确认，发完停留约 1.8 秒让你看清后再切回），也可在托盘右键一键切换 |
 | `force_send_queued` | 进入排队消息时是否自动点击强制发送 |
 | `restore_previous_view` | 发送完成后是否自动切回原对话、原窗口与原鼠标位置 |
 

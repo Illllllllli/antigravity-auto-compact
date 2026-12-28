@@ -72,6 +72,7 @@
   "countdown_sec": 5,
   "cooldown_sec": 900,
   "command_text": "/compact",
+  "speed_mode": "fast",
   "force_send_queued": true,
   "restore_previous_view": true
 }
@@ -86,6 +87,7 @@
 | `countdown_sec` | 操作前端前的倒數提醒秒數（預設 `5`） |
 | `cooldown_sec` | 單一執行緒壓縮或取消後的冷卻秒數（預設 `900`） |
 | `command_text` | 傳送的斜線指令（例如 `"/compact"` 或 `"/compact 已壓縮"`） |
+| `speed_mode` | `"fast"`（極速無感，傳完立即切回）或 `"visual"`（可見確認，傳完停留約 1.8 秒讓你確認後再切回），也可於系統匣右鍵一鍵切換 |
 | `force_send_queued` | 進入排隊訊息時是否自動點擊強制傳送 |
 | `restore_previous_view` | 傳送完成後是否自動切回原對話、原視窗與原滑鼠位置 |
 

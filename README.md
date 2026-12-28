@@ -72,6 +72,7 @@ Changes take effect automatically on the next scan cycle:
   "countdown_sec": 5,
   "cooldown_sec": 900,
   "command_text": "/compact",
+  "speed_mode": "fast",
   "force_send_queued": true,
   "restore_previous_view": true
 }
@@ -86,6 +87,7 @@ Changes take effect automatically on the next scan cycle:
 | `countdown_sec` | Warning popup countdown before UI automation runs (default `5`s) |
 | `cooldown_sec` | Snooze/cooldown per thread after compact or cancel (default `900`s) |
 | `command_text` | Slash command to send (e.g. `"/compact"` or `"/compact continued"`) |
+| `speed_mode` | `"fast"` (quick unobtrusive switch-back) or `"visual"` (holds ~1.8s so you see it compact before returning) |
 | `force_send_queued` | Auto-click "Send now" if a background-waiting thread queues the command |
 | `restore_previous_view` | Restore previous Antigravity chat, foreground window, and cursor position |
 

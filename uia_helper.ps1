@@ -5,6 +5,8 @@
 
     [string]$Cid = "",
     [string]$Text = "/compact",
+    [ValidateSet("fast", "visual")]
+    [string]$SpeedMode = "fast",
     [int]$ForceSend = 1,
     [int]$RestoreView = 1
 )
@@ -184,17 +186,54 @@ if ($Action -eq "compact") {
         exit 0
     }
 
-    $origCid = $null
-    if ($origWindowTitle) {
-        $cleanOrig = $origWindowTitle -replace '\s*-\s*Antigravity.*$', ''
+    # Determine active conversation title from untruncated UIA Document element (fallback: MainWindowTitle prefix)
+    $origConvTitle = ""
+    try {
+        $docCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Document
+        )
+        $docs = $ag.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+        foreach ($d in $docs) {
+            $dn = $d.Current.Name
+            if ($dn -and $dn -match '\s*-\s*Antigravity$') {
+                $cleanDoc = $dn -replace '\s*-\s*Antigravity$', ''
+                $origConvTitle = ($cleanDoc -split '\s+-\s+')[0].Trim()
+                break
+            }
+        }
+    } catch {}
+    if (-not $origConvTitle -and $origWindowTitle) {
+        $cleanOrig = ($origWindowTitle -replace '\s*-\s*Antigravit.*$', '') -replace '\.\.\.$', ''
         $origConvTitle = ($cleanOrig -split '\s+-\s+')[0].Trim()
+    }
+
+    $origCid = $null
+    if ($origConvTitle) {
+        # Exact match first
         foreach ($k in $links.Keys) {
             if ($links[$k].Title -eq $origConvTitle) {
                 $origCid = $k
                 break
             }
         }
+        # Prefix match fallback (handles truncated window titles)
+        if (-not $origCid) {
+            foreach ($k in $links.Keys) {
+                if ($links[$k].Title.StartsWith($origConvTitle)) {
+                    $origCid = $k
+                    break
+                }
+            }
+        }
     }
+
+    # Timing profile: "fast" (minimal unobtrusive flash) vs "visual" (hold 1.8s so user sees it compact)
+    $loadWaitMs   = if ($SpeedMode -eq "fast") { 500 } else { 850 }
+    $charDelayMs  = if ($SpeedMode -eq "fast") { 15 }  else { 30 }
+    $slashWaitMs  = if ($SpeedMode -eq "fast") { 320 } else { 480 }
+    $enterWaitMs  = if ($SpeedMode -eq "fast") { 200 } else { 320 }
+    $postHoldMs   = if ($SpeedMode -eq "fast") { 150 } else { 1800 }
 
     $targetEl = $links[$cidLower].Element
     $switched = ($origCid -ne $cidLower)
@@ -203,7 +242,7 @@ if ($Action -eq "compact") {
             Write-Output "SKIP:LINK_OFFSCREEN"
             exit 0
         }
-        Start-Sleep -Milliseconds 850
+        Start-Sleep -Milliseconds $loadWaitMs
     }
 
     # Find chat input box (EN / zh-CN / zh-TW)
@@ -250,22 +289,22 @@ if ($Action -eq "compact") {
 
     # Step 1: Type "/compact" using IME-proof Unicode SendInput -> Enter to confirm slash command
     [System.Windows.Forms.SendKeys]::SendWait("^a")
-    Start-Sleep -Milliseconds 50
+    Start-Sleep -Milliseconds 40
     [System.Windows.Forms.SendKeys]::SendWait("{BACKSPACE}")
-    Start-Sleep -Milliseconds 60
-    [Win32Helper]::TypeUnicode($slashCmd, 25)
-    Start-Sleep -Milliseconds 450
+    Start-Sleep -Milliseconds 50
+    [Win32Helper]::TypeUnicode($slashCmd, $charDelayMs)
+    Start-Sleep -Milliseconds $slashWaitMs
     [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds $enterWaitMs
 
     # Step 2: Paste suffix if present, then Enter to submit
     if ($suffixText.Length -gt 0) {
         [System.Windows.Forms.Clipboard]::SetText($suffixText)
-        Start-Sleep -Milliseconds 80
+        Start-Sleep -Milliseconds 60
         [System.Windows.Forms.SendKeys]::SendWait("^v")
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds $enterWaitMs
         [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-        Start-Sleep -Milliseconds 300
+        Start-Sleep -Milliseconds $enterWaitMs
     } else {
         try {
             $remain = ""
@@ -275,7 +314,7 @@ if ($Action -eq "compact") {
             } catch {}
             if ($remain -and $remain.Trim().Length -gt 0) {
                 [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-                Start-Sleep -Milliseconds 250
+                Start-Sleep -Milliseconds $enterWaitMs
             }
         } catch {}
     }
@@ -339,10 +378,12 @@ if ($Action -eq "compact") {
     }
 
     if ($RestoreView -eq 1) {
+        Start-Sleep -Milliseconds $postHoldMs
         if ($switched) {
-            Start-Sleep -Milliseconds 250
-            if ($origCid -and $links.ContainsKey($origCid)) {
-                Invoke-SidebarLink $links[$origCid].Element | Out-Null
+            # Re-query fresh sidebar links (old UIA elements can go stale after React view switch)
+            $freshLinks = Get-SidebarLinks $ag.Root
+            if ($origCid -and $freshLinks.ContainsKey($origCid)) {
+                Invoke-SidebarLink $freshLinks[$origCid].Element | Out-Null
             } else {
                 [System.Windows.Forms.SendKeys]::SendWait("%{LEFT}")
             }

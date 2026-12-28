@@ -94,6 +94,8 @@ namespace AntigravityAutoCompact
                     { "init", "监控中 · 初始化..." },
                     { "pause", "⏸  暂停监控" },
                     { "resume", "▶  恢复监控" },
+                    { "mode_fast", "⚡  模式：极速无感（点此切可见确认）" },
+                    { "mode_visual", "👁  模式：可见确认（点此切极速无感）" },
                     { "test", "🔔  测试倒计时提醒弹窗" },
                     { "config", "⚙  打开配置 (config.json)" },
                     { "log", "📄  打开运行日志" },
@@ -115,6 +117,8 @@ namespace AntigravityAutoCompact
                     { "init", "監控中 · 初始化..." },
                     { "pause", "⏸  暫停監控" },
                     { "resume", "▶  恢復監控" },
+                    { "mode_fast", "⚡  模式：極速無感（點此切可見確認）" },
+                    { "mode_visual", "👁  模式：可見確認（點此切極速無感）" },
                     { "test", "🔔  測試倒數提醒彈窗" },
                     { "config", "⚙  開啟設定 (config.json)" },
                     { "log", "📄  開啟執行日誌" },
@@ -134,6 +138,8 @@ namespace AntigravityAutoCompact
                 { "init", "Watching · Initializing..." },
                 { "pause", "⏸  Pause Watcher" },
                 { "resume", "▶  Resume Watcher" },
+                { "mode_fast", "⚡  Mode: Fast & Unobtrusive (Switch to Visual)" },
+                { "mode_visual", "👁  Mode: Visual Confirm (Switch to Fast)" },
                 { "test", "🔔  Test Countdown Popup" },
                 { "config", "⚙  Edit Config (config.json)" },
                 { "log", "📄  Open Log" },
@@ -196,6 +202,36 @@ namespace AntigravityAutoCompact
         {
             var m = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"?([^\",}\\r\\n]+)\"?");
             return m.Success ? m.Groups[1].Value.Trim() : fallback;
+        }
+
+        private static string GetSpeedMode(string configPath)
+        {
+            if (File.Exists(configPath))
+            {
+                try
+                {
+                    string raw = File.ReadAllText(configPath, Encoding.UTF8);
+                    string v = ExtractJsonValue(raw, "speed_mode", "fast").ToLowerInvariant();
+                    return v == "visual" ? "visual" : "fast";
+                }
+                catch { }
+            }
+            return "fast";
+        }
+
+        private static void SetSpeedMode(string configPath, string mode)
+        {
+            try
+            {
+                if (!File.Exists(configPath)) return;
+                string raw = File.ReadAllText(configPath, Encoding.UTF8);
+                if (Regex.IsMatch(raw, "\"speed_mode\"\\s*:\\s*\"[^\"]+\""))
+                    raw = Regex.Replace(raw, "\"speed_mode\"\\s*:\\s*\"[^\"]+\"", "\"speed_mode\": \"" + mode + "\"");
+                else
+                    raw = raw.TrimEnd().TrimEnd('}') + ",\r\n  \"speed_mode\": \"" + mode + "\"\r\n}\r\n";
+                File.WriteAllText(configPath, raw, new UTF8Encoding(false));
+            }
+            catch { }
         }
 
         [STAThread]
@@ -261,6 +297,7 @@ namespace AntigravityAutoCompact
 
                 var itemStatus = makeItem(tr["init"], false);
                 var itemToggle = makeItem(tr["pause"], true);
+                var itemMode = makeItem(GetSpeedMode(configFile) == "visual" ? tr["mode_visual"] : tr["mode_fast"], true);
                 var itemTest = makeItem(tr["test"], true);
                 var itemConfig = makeItem(tr["config"], true);
                 var itemLog = makeItem(tr["log"], true);
@@ -270,6 +307,7 @@ namespace AntigravityAutoCompact
                 menu.Items.Add(itemStatus);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(itemToggle);
+                menu.Items.Add(itemMode);
                 menu.Items.Add(itemTest);
                 menu.Items.Add(itemConfig);
                 menu.Items.Add(itemLog);
@@ -278,6 +316,13 @@ namespace AntigravityAutoCompact
                 menu.Items.Add(itemExit);
 
                 tray.ContextMenuStrip = menu;
+
+                itemMode.Click += (s, e) =>
+                {
+                    string next = GetSpeedMode(configFile) == "visual" ? "fast" : "visual";
+                    SetSpeedMode(configFile, next);
+                    itemMode.Text = next == "visual" ? tr["mode_visual"] : tr["mode_fast"];
+                };
 
                 itemToggle.Click += (s, e) =>
                 {

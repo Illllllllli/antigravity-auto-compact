@@ -90,6 +90,7 @@ def load_config() -> dict:
         "countdown_sec": 5,
         "cooldown_sec": 900,
         "command_text": "/compact",
+        "speed_mode": "fast",
         "force_send_queued": True,
         "restore_previous_view": True,
     }
@@ -374,6 +375,9 @@ def main():
         countdown = max(1, int(cfg["countdown_sec"]))
         cooldown = max(60, int(cfg["cooldown_sec"]))
         cmd_text = str(cfg["command_text"]).strip() or "/compact"
+        speed_mode = str(cfg.get("speed_mode", "fast")).strip().lower()
+        if speed_mode not in ("fast", "visual"):
+            speed_mode = "fast"
         force_send = bool(cfg["force_send_queued"])
         restore_view = bool(cfg["restore_previous_view"])
 
@@ -435,6 +439,7 @@ def main():
                         "-Action", "compact",
                         "-Cid", cid,
                         "-Text", cmd_text,
+                        "-SpeedMode", speed_mode,
                         "-ForceSend", "1" if force_send else "0",
                         "-RestoreView", "1" if restore_view else "0",
                     ]
