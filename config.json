@@ -1,0 +1,11 @@
+{
+  "language": "auto",
+  "threshold_tokens": 200000,
+  "poll_interval_sec": 30,
+  "min_idle_sec": 25,
+  "countdown_sec": 5,
+  "cooldown_sec": 900,
+  "command_text": "/compact",
+  "force_send_queued": true,
+  "restore_previous_view": true
+}
