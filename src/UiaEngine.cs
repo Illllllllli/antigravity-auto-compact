@@ -379,53 +379,35 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        private static bool TryForceSendButton(AutomationElement root, Rect inputRect, int timeoutMs)
+        private static AutomationElement FindForceSendButton(AutomationElement root, Rect inputRect, out Rect btnRect)
         {
+            btnRect = Rect.Empty;
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
             var cr = new CacheRequest();
             cr.Add(AutomationElement.NameProperty);
             cr.Add(AutomationElement.BoundingRectangleProperty);
             cr.TreeScope = TreeScope.Element;
-            var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < timeoutMs)
+            try
             {
-                try
+                using (cr.Activate())
                 {
-                    using (cr.Activate())
+                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                    foreach (AutomationElement b in btns)
                     {
-                        AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
-                        foreach (AutomationElement b in btns)
-                        {
-                            string bn = b.Cached.Name ?? "";
-                            if (!ForceBtnRegex.IsMatch(bn)) continue;
-                            Rect r = b.Cached.BoundingRectangle;
-                            if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                            // Queued-message bar always sits directly ABOVE the chat input box
-                            if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
-                            if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
-
-                            bool invoked = false;
-                            try
-                            {
-                                object ip;
-                                if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
-                                {
-                                    ((InvokePattern)ip).Invoke();
-                                    invoked = true;
-                                }
-                            }
-                            catch { }
-                            if (!invoked)
-                                Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
-                            Thread.Sleep(140);
-                            return true;
-                        }
+                        string bn = b.Cached.Name ?? "";
+                        if (!ForceBtnRegex.IsMatch(bn)) continue;
+                        Rect r = b.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        // Queued-message bar always sits directly ABOVE the chat input box
+                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
+                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
+                        btnRect = r;
+                        return b;
                     }
                 }
-                catch { }
-                Thread.Sleep(60);
             }
-            return false;
+            catch { }
+            return null;
         }
 
         public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
@@ -478,73 +460,44 @@ namespace AntigravityAutoCompact
 
         private static bool HasForceSendButton(AutomationElement root, Rect inputRect)
         {
-            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
-            var cr = new CacheRequest();
-            cr.Add(AutomationElement.NameProperty);
-            cr.Add(AutomationElement.BoundingRectangleProperty);
-            cr.TreeScope = TreeScope.Element;
-            try
-            {
-                using (cr.Activate())
-                {
-                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
-                    foreach (AutomationElement b in btns)
-                    {
-                        string bn = b.Cached.Name ?? "";
-                        if (!ForceBtnRegex.IsMatch(bn)) continue;
-                        Rect r = b.Cached.BoundingRectangle;
-                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
-                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
-                        return true;
-                    }
-                }
-            }
-            catch { }
-            return false;
+            Rect dummy;
+            return FindForceSendButton(root, inputRect, out dummy) != null;
         }
 
         private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect)
         {
-            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
-            var cr = new CacheRequest();
-            cr.Add(AutomationElement.NameProperty);
-            cr.Add(AutomationElement.BoundingRectangleProperty);
-            cr.TreeScope = TreeScope.Element;
-            try
-            {
-                using (cr.Activate())
-                {
-                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
-                    foreach (AutomationElement b in btns)
-                    {
-                        string bn = b.Cached.Name ?? "";
-                        if (!ForceBtnRegex.IsMatch(bn)) continue;
-                        Rect r = b.Cached.BoundingRectangle;
-                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
-                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
+            Rect r1;
+            AutomationElement b1 = FindForceSendButton(root, inputRect, out r1);
+            if (b1 == null) return false;
 
-                        // Use real mouse click first (Chromium/React occasionally ignores UIA InvokePattern on queued-bar buttons)
-                        Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
-                        Thread.Sleep(200);
-                        if (HasForceSendButton(root, inputRect))
-                        {
-                            try
-                            {
-                                object ip;
-                                if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
-                                    ((InvokePattern)ip).Invoke();
-                            }
-                            catch { }
-                            Thread.Sleep(150);
-                        }
-                        return true;
-                    }
+            // 1st click: real mouse click (Chromium/React occasionally ignores UIA InvokePattern on queued-bar buttons)
+            Native.ClickAt((int)(r1.X + r1.Width / 2.0), (int)(r1.Y + r1.Height / 2.0));
+            Thread.Sleep(250);
+
+            // Re-query fresh coordinates in case the queued bar was still animating or 1st click was dropped
+            Rect r2;
+            AutomationElement b2 = FindForceSendButton(root, inputRect, out r2);
+            if (b2 == null) return true;
+
+            // 2nd click at freshly read settled coordinates
+            Native.ClickAt((int)(r2.X + r2.Width / 2.0), (int)(r2.Y + r2.Height / 2.0));
+            Thread.Sleep(220);
+
+            // Final fallback: UIA InvokePattern if button still remains
+            Rect r3;
+            AutomationElement b3 = FindForceSendButton(root, inputRect, out r3);
+            if (b3 != null)
+            {
+                try
+                {
+                    object ip;
+                    if (b3.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                        ((InvokePattern)ip).Invoke();
                 }
+                catch { }
+                Thread.Sleep(150);
             }
-            catch { }
-            return false;
+            return true;
         }
 
         private static string RunCompact(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
