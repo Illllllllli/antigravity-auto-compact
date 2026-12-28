@@ -22,7 +22,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          Compress-Archive -Path AntigravityAutoCompact.exe, watcher.py, uia_helper.ps1, config.json, README.md, README.zh-CN.md, README.zh-TW.md, LICENSE -DestinationPath antigravity-auto-compact-win64.zip
+          Compress-Archive -Path AntigravityAutoCompact.exe, UiaHelper.exe, watcher.py, uia_helper.ps1, config.json, README.md, README.zh-CN.md, README.zh-TW.md, LICENSE -DestinationPath antigravity-auto-compact-win64.zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

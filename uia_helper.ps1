@@ -108,7 +108,7 @@ function Get-SidebarLinks($root) {
         try {
             $vp = $l.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $val = $vp.Current.Value
-            if ($val -match '/c/([0-9a-fA-F\-]{36})$') {
+            if ($val -match '/c/([0-9a-fA-F\-]{36})(?:[?#]|$)') {
                 $id = $Matches[1].ToLower()
                 $result[$id] = @{
                     Title = $l.Current.Name
@@ -120,21 +120,65 @@ function Get-SidebarLinks($root) {
     return $result
 }
 
-function Invoke-SidebarLink($el) {
+function Get-ActiveConversationId($root) {
+    try {
+        $docCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Document
+        )
+        $docs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+        foreach ($d in $docs) {
+            try {
+                $vp = $d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                $val = $vp.Current.Value
+                if ($val -match '/c/([0-9a-fA-F\-]{36})(?:[?#]|$)') {
+                    return $Matches[1].ToLower()
+                }
+            } catch {}
+        }
+    } catch {}
+    return $null
+}
+
+function Invoke-SidebarLink($el, [switch]$ForceClick) {
     try {
         $sp = $el.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
         $sp.ScrollIntoView()
         Start-Sleep -Milliseconds 100
     } catch {}
-    try {
-        $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-        $ip.Invoke()
-        return $true
-    } catch {}
+    if (-not $ForceClick) {
+        try {
+            $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $ip.Invoke()
+            return $true
+        } catch {}
+    }
     $rect = $el.Current.BoundingRectangle
-    if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+    if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and $rect.Y -ge 0) {
         [Win32Helper]::ClickAt([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
         return $true
+    }
+    return $false
+}
+
+function Switch-ToConversation($root, [string]$targetCid, [int]$waitMs = 260) {
+    # Attempt 1: InvokePattern on fresh sidebar link
+    $fresh = Get-SidebarLinks $root
+    if ($fresh.ContainsKey($targetCid)) {
+        Invoke-SidebarLink $fresh[$targetCid].Element | Out-Null
+        Start-Sleep -Milliseconds $waitMs
+        if ((Get-ActiveConversationId $root) -eq $targetCid) {
+            return $true
+        }
+    }
+    # Attempt 2: Direct mouse click on fresh sidebar link (handles cases where InvokePattern is ignored)
+    $fresh2 = Get-SidebarLinks $root
+    if ($fresh2.ContainsKey($targetCid)) {
+        Invoke-SidebarLink $fresh2[$targetCid].Element -ForceClick | Out-Null
+        Start-Sleep -Milliseconds ($waitMs + 80)
+        if ((Get-ActiveConversationId $root) -eq $targetCid) {
+            return $true
+        }
     }
     return $false
 }
@@ -186,43 +230,24 @@ if ($Action -eq "compact") {
         exit 0
     }
 
-    # Determine active conversation title from untruncated UIA Document element (fallback: MainWindowTitle prefix)
-    $origConvTitle = ""
-    try {
-        $docCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Document
-        )
-        $docs = $ag.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
-        foreach ($d in $docs) {
-            $dn = $d.Current.Name
-            if ($dn -and $dn -match '\s*-\s*Antigravity$') {
-                $cleanDoc = $dn -replace '\s*-\s*Antigravity$', ''
-                $origConvTitle = ($cleanDoc -split '\s+-\s+')[0].Trim()
-                break
-            }
-        }
-    } catch {}
-    if (-not $origConvTitle -and $origWindowTitle) {
+    # Determine active conversation UUID directly from Antigravity Document URL (exact, immune to duplicate titles)
+    $origCid = Get-ActiveConversationId $ag.Root
+    if (-not $origCid -and $origWindowTitle) {
         $cleanOrig = ($origWindowTitle -replace '\s*-\s*Antigravit.*$', '') -replace '\.\.\.$', ''
         $origConvTitle = ($cleanOrig -split '\s+-\s+')[0].Trim()
-    }
-
-    $origCid = $null
-    if ($origConvTitle) {
-        # Exact match first
-        foreach ($k in $links.Keys) {
-            if ($links[$k].Title -eq $origConvTitle) {
-                $origCid = $k
-                break
-            }
-        }
-        # Prefix match fallback (handles truncated window titles)
-        if (-not $origCid) {
+        if ($origConvTitle) {
             foreach ($k in $links.Keys) {
-                if ($links[$k].Title.StartsWith($origConvTitle)) {
+                if ($links[$k].Title -eq $origConvTitle) {
                     $origCid = $k
                     break
+                }
+            }
+            if (-not $origCid) {
+                foreach ($k in $links.Keys) {
+                    if ($links[$k].Title.StartsWith($origConvTitle)) {
+                        $origCid = $k
+                        break
+                    }
                 }
             }
         }
@@ -235,14 +260,12 @@ if ($Action -eq "compact") {
     $enterWaitMs  = if ($SpeedMode -eq "fast") { 200 } else { 320 }
     $postHoldMs   = if ($SpeedMode -eq "fast") { 150 } else { 1800 }
 
-    $targetEl = $links[$cidLower].Element
     $switched = ($origCid -ne $cidLower)
     if ($switched) {
-        if (-not (Invoke-SidebarLink $targetEl)) {
-            Write-Output "SKIP:LINK_OFFSCREEN"
+        if (-not (Switch-ToConversation $ag.Root $cidLower $loadWaitMs)) {
+            Write-Output "SKIP:SWITCH_FAILED"
             exit 0
         }
-        Start-Sleep -Milliseconds $loadWaitMs
     }
 
     # Find chat input box (EN / zh-CN / zh-TW)
@@ -380,14 +403,25 @@ if ($Action -eq "compact") {
     if ($RestoreView -eq 1) {
         Start-Sleep -Milliseconds $postHoldMs
         if ($switched) {
-            # Re-query fresh sidebar links (old UIA elements can go stale after React view switch)
-            $freshLinks = Get-SidebarLinks $ag.Root
-            if ($origCid -and $freshLinks.ContainsKey($origCid)) {
-                Invoke-SidebarLink $freshLinks[$origCid].Element | Out-Null
-            } else {
-                [System.Windows.Forms.SendKeys]::SendWait("%{LEFT}")
+            $restored = $false
+            if ($origCid) {
+                $restored = Switch-ToConversation $ag.Root $origCid 260
             }
-            Start-Sleep -Milliseconds 120
+            if (-not $restored) {
+                [System.Windows.Forms.SendKeys]::SendWait("%{LEFT}")
+                Start-Sleep -Milliseconds 200
+                if ($origCid -and (Get-ActiveConversationId $ag.Root) -eq $origCid) {
+                    $restored = $true
+                }
+            }
+            $curAfter = Get-ActiveConversationId $ag.Root
+            if ($restored) {
+                $resultTag = "$resultTag|restored=yes"
+            } else {
+                $origShort = if ($origCid) { $origCid.Substring(0, 8) } else { "none" }
+                $curShort = if ($curAfter) { $curAfter.Substring(0, 8) } else { "none" }
+                $resultTag = "$resultTag|restored=no(orig=$origShort,cur=$curShort)"
+            }
         }
         [Win32Helper]::SetCursorPos($prevPt.X, $prevPt.Y) | Out-Null
         if ($prevHwnd -ne [IntPtr]::Zero -and $prevHwnd -ne $hwnd) {

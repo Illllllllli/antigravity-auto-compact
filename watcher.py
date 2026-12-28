@@ -162,15 +162,19 @@ def write_status(state: str, threshold: int, max_ctx: int = 0, compacted_count: 
 
 
 def run_ps(args):
-    cmd = [
-        "powershell.exe",
-        "-STA",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        UIA_HELPER,
-    ] + args
+    exe_path = os.path.join(BASE_DIR, "UiaHelper.exe")
+    if os.path.exists(exe_path):
+        cmd = [exe_path] + args
+    else:
+        cmd = [
+            "powershell.exe",
+            "-STA",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            UIA_HELPER,
+        ] + args
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
         cmd,
