@@ -5,6 +5,7 @@ import json
 import locale
 import os
 import subprocess
+import threading
 import time
 import tkinter as tk
 from datetime import datetime
@@ -34,6 +35,15 @@ I18N = {
         "popup_sub_plain": "Sending {cmd} in {sec}s...",
         "btn_cancel": "Cancel (Snooze {mins}m)",
         "btn_now": "Run Now",
+        "status_running": "Compacting {title}...",
+        "status_running_sub": "Sending {cmd} via UI Automation, please wait...",
+        "status_ok": "✓ Compact sent: {title}",
+        "status_ok_sub": "Done ({detail}). Closing in {sec}s...",
+        "status_skip": "Skipped: {title}",
+        "status_skip_sub": "{detail}. Closing in {sec}s...",
+        "detail_sent": "submitted",
+        "detail_force": "force-sent",
+        "detail_changed": "thread state changed",
         "test_title": "Test Thread (No UI Click)",
         "font": "Segoe UI",
     },
@@ -44,6 +54,15 @@ I18N = {
         "popup_sub_plain": "{sec} 秒后切到 Antigravity 发送 {cmd}...",
         "btn_cancel": "取消本次 ({mins}分钟免打扰)",
         "btn_now": "立即执行",
+        "status_running": "正在执行压缩：{title}...",
+        "status_running_sub": "正在发送 {cmd} 并切回原对话，请稍候...",
+        "status_ok": "✓ 已触发压缩：{title}",
+        "status_ok_sub": "已完成（{detail}），{sec} 秒后自动关闭",
+        "status_skip": "已跳过：{title}",
+        "status_skip_sub": "{detail}，{sec} 秒后自动关闭",
+        "detail_sent": "已直接提交",
+        "detail_force": "已强制发送",
+        "detail_changed": "对话状态已变化",
         "test_title": "测试线程（不会操作界面）",
         "font": "Microsoft YaHei UI",
     },
@@ -54,6 +73,15 @@ I18N = {
         "popup_sub_plain": "{sec} 秒後切到 Antigravity 傳送 {cmd}...",
         "btn_cancel": "取消本次 ({mins}分鐘免打擾)",
         "btn_now": "立即執行",
+        "status_running": "正在執行壓縮：{title}...",
+        "status_running_sub": "正在傳送 {cmd} 並切回原對話，請稍候...",
+        "status_ok": "✓ 已觸發壓縮：{title}",
+        "status_ok_sub": "已完成（{detail}），{sec} 秒後自動關閉",
+        "status_skip": "已略過：{title}",
+        "status_skip_sub": "{detail}，{sec} 秒後自動關閉",
+        "detail_sent": "已直接提交",
+        "detail_force": "已強制傳送",
+        "detail_changed": "對話狀態已變更",
         "test_title": "測試執行緒（不會操作介面）",
         "font": "Microsoft JhengHei UI",
     },
@@ -214,7 +242,7 @@ def inspect_transcript(fp: str, min_idle_sec: int):
         return None
 
 
-def show_countdown_popup(
+def show_compact_flow_popup(
     title: str,
     ctx_tokens: int,
     seconds: int,
@@ -222,11 +250,19 @@ def show_countdown_popup(
     cooldown_sec: int,
     restore_view: bool,
     lang: str,
-) -> str:
+    exec_fn=None,
+):
+    """
+    Unified HiDPI dark popup lifecycle:
+      1) Countdown warning (Cancel / Run Now)
+      2) Stays open during execution ("Compacting...")
+      3) Shows completion status for 2.5s before auto-closing
+    Returns: ("cancel", None) or ("done", exec_result)
+    """
     t = I18N.get(lang, I18N["en"])
     font_name = t["font"]
     mins = max(1, cooldown_sec // 60)
-    decision = {"value": "proceed"}
+    state = {"phase": "countdown", "result": ("cancel", None)}
 
     root = tk.Tk()
     root.title(t["popup_win_title"])
@@ -268,20 +304,91 @@ def show_countdown_popup(
     )
     lbl_count.pack(fill="x", padx=pad_x, pady=(0, int(10 * scale)))
 
-    bar_bg = tk.Canvas(frame, height=int(4 * scale), bg="#313244", highlightthickness=0)
+    bar_h = int(4 * scale)
+    bar_bg = tk.Canvas(frame, height=bar_h, bg="#313244", highlightthickness=0)
     bar_bg.pack(fill="x", padx=pad_x, pady=(0, int(12 * scale)))
-    bar_fill = bar_bg.create_rectangle(0, 0, w - 2 * pad_x, int(4 * scale), fill="#89b4fa", width=0)
+    bar_fill = bar_bg.create_rectangle(0, 0, w - 2 * pad_x, bar_h, fill="#89b4fa", width=0)
 
     btn_row = tk.Frame(frame, bg="#1e1e2e")
     btn_row.pack(fill="x", padx=pad_x, pady=(0, int(12 * scale)))
 
-    def on_cancel(_evt=None):
-        decision["value"] = "cancel"
-        root.destroy()
+    def finish_and_close(ok: bool, detail: str, payload):
+        state["phase"] = "done"
+        state["result"] = ("done", payload)
+        accent = "#a6e3a1" if ok else "#f9e2af"
+        frame.config(highlightbackground=accent)
+        bar_bg.itemconfig(bar_fill, fill=accent)
+        bar_w = max(1, bar_bg.winfo_width())
+        bar_bg.coords(bar_fill, 0, 0, bar_w, bar_h)
+        lbl_title.config(
+            text=(t["status_ok"] if ok else t["status_skip"]).format(title=title),
+            fg=accent,
+        )
+        close_ms = 2500 if ok else 3000
+        end_ts = time.time() + close_ms / 1000.0
 
-    def on_now(_evt=None):
-        decision["value"] = "proceed"
-        root.destroy()
+        def close_tick():
+            left_ms = max(0, int((end_ts - time.time()) * 1000))
+            if left_ms <= 0:
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
+                return
+            sec_left = max(1, (left_ms + 999) // 1000)
+            lbl_count.config(
+                text=(t["status_ok_sub"] if ok else t["status_skip_sub"]).format(
+                    detail=detail, sec=sec_left
+                )
+            )
+            bar_bg.coords(bar_fill, 0, 0, int(bar_w * (left_ms / close_ms)), bar_h)
+            root.after(50, close_tick)
+
+        close_tick()
+
+    def start_execution():
+        if state["phase"] != "countdown":
+            return
+        state["phase"] = "running"
+        btn_row.pack_forget()
+        frame.config(highlightbackground="#cba6f7")
+        bar_bg.itemconfig(bar_fill, fill="#cba6f7")
+        lbl_title.config(text=t["status_running"].format(title=title), fg="#cba6f7")
+        lbl_count.config(text=t["status_running_sub"].format(cmd=cmd_text))
+
+        # Subtle indeterminate sweep while executing
+        pulse = {"pos": 0}
+
+        def pulse_tick():
+            if state["phase"] != "running":
+                return
+            bar_w = max(1, bar_bg.winfo_width())
+            seg = max(40, int(bar_w * 0.35))
+            x0 = pulse["pos"] % (bar_w + seg) - seg
+            bar_bg.coords(bar_fill, max(0, x0), 0, min(bar_w, x0 + seg), bar_h)
+            pulse["pos"] += max(8, int(14 * scale))
+            root.after(40, pulse_tick)
+
+        pulse_tick()
+
+        def worker():
+            if exec_fn is None:
+                time.sleep(0.8)
+                res = (True, t["detail_sent"], "TEST")
+            else:
+                res = exec_fn()
+            ok, detail, payload = res
+            root.after(0, lambda: finish_and_close(ok, detail, payload))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_cancel(_evt=None):
+        if state["phase"] == "countdown":
+            state["phase"] = "cancelled"
+            state["result"] = ("cancel", None)
+            root.destroy()
+        elif state["phase"] == "done":
+            root.destroy()
 
     tk.Button(
         btn_row,
@@ -301,7 +408,7 @@ def show_countdown_popup(
     tk.Button(
         btn_row,
         text=t["btn_now"],
-        command=on_now,
+        command=start_execution,
         bg="#89b4fa",
         fg="#11111b",
         activebackground="#b4befe",
@@ -314,25 +421,28 @@ def show_countdown_popup(
     ).pack(side="right")
 
     root.bind("<Escape>", on_cancel)
+    frame.bind("<Button-1>", lambda _e: root.destroy() if state["phase"] == "done" else None)
 
     total_ms = seconds * 1000
     start_ts = time.time()
 
     def tick():
+        if state["phase"] != "countdown":
+            return
         elapsed_ms = int((time.time() - start_ts) * 1000)
         left_ms = max(0, total_ms - elapsed_ms)
         if left_ms <= 0:
-            root.destroy()
+            start_execution()
             return
         left_sec = (left_ms + 999) // 1000
         lbl_count.config(text=t[sub_key].format(sec=left_sec, cmd=cmd_text))
         bar_w = max(1, bar_bg.winfo_width())
-        bar_bg.coords(bar_fill, 0, 0, int(bar_w * (left_ms / total_ms)), int(4 * scale))
+        bar_bg.coords(bar_fill, 0, 0, int(bar_w * (left_ms / total_ms)), bar_h)
         root.after(50, tick)
 
     root.after(50, tick)
     root.mainloop()
-    return decision["value"]
+    return state["result"]
 
 
 def main():
@@ -346,7 +456,7 @@ def main():
 
     if args.test_popup:
         t = I18N.get(lang, I18N["en"])
-        res = show_countdown_popup(
+        res = show_compact_flow_popup(
             t["test_title"],
             215000,
             int(cfg["countdown_sec"]),
@@ -354,6 +464,7 @@ def main():
             int(cfg["cooldown_sec"]),
             bool(cfg["restore_previous_view"]),
             lang,
+            exec_fn=None,
         )
         print(f"Popup result: {res}")
         return
@@ -421,37 +532,47 @@ def main():
                         cooldown_until[cid] = now + cooldown
                         continue
 
-                    choice = show_countdown_popup(
-                        title, ctx, countdown, cmd_text, cooldown, restore_view, lang
+                    t = I18N.get(lang, I18N["en"])
+
+                    def do_compact():
+                        fp = os.path.join(BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl")
+                        recheck = inspect_transcript(fp, idle_sec)
+                        if not recheck or not recheck[1] or recheck[0] < threshold:
+                            log(f"Skipped after recheck (state changed): {title} ({cid[:8]})")
+                            return (False, t["detail_changed"], "SKIP:CHANGED")
+                        ps_args = [
+                            "-Action", "compact",
+                            "-Cid", cid,
+                            "-Text", cmd_text,
+                            "-SpeedMode", speed_mode,
+                            "-ForceSend", "1" if force_send else "0",
+                            "-RestoreView", "1" if restore_view else "0",
+                        ]
+                        rc, out, err = run_ps(ps_args)
+                        log(f"Compact result for {title} ({cid[:8]}): rc={rc} out='{out}' err='{err}'")
+                        if out.startswith("OK:FORCE_SENT"):
+                            return (True, t["detail_force"], out)
+                        if out.startswith("OK:SENT"):
+                            return (True, t["detail_sent"], out)
+                        return (False, out or err or f"rc={rc}", out)
+
+                    outcome, out_tag = show_compact_flow_popup(
+                        title, ctx, countdown, cmd_text, cooldown, restore_view, lang, exec_fn=do_compact
                     )
-                    if choice == "cancel":
+                    if outcome == "cancel":
                         log(f"Cancelled by user: {title} ({cid[:8]}), snoozing {cooldown}s")
                         cooldown_until[cid] = time.time() + cooldown
                         continue
 
-                    fp = os.path.join(BRAIN_DIR, cid, ".system_generated", "logs", "transcript.jsonl")
-                    recheck = inspect_transcript(fp, idle_sec)
-                    if not recheck or not recheck[1] or recheck[0] < threshold:
-                        log(f"Skipped after recheck (state changed): {title} ({cid[:8]})")
-                        continue
-
-                    ps_args = [
-                        "-Action", "compact",
-                        "-Cid", cid,
-                        "-Text", cmd_text,
-                        "-SpeedMode", speed_mode,
-                        "-ForceSend", "1" if force_send else "0",
-                        "-RestoreView", "1" if restore_view else "0",
-                    ]
-                    rc, out, err = run_ps(ps_args)
-                    log(f"Compact result for {title} ({cid[:8]}): rc={rc} out='{out}' err='{err}'")
-                    if out.startswith("OK:SENT") or out.startswith("OK:FORCE_SENT"):
+                    if isinstance(out_tag, str) and (out_tag.startswith("OK:SENT") or out_tag.startswith("OK:FORCE_SENT")):
                         compacted_count += 1
                         write_status("running", threshold, max_ctx, compacted_count)
                         cooldown_until[cid] = time.time() + cooldown
+                    elif out_tag == "SKIP:CHANGED":
+                        pass
                     else:
                         cooldown_until[cid] = time.time() + 180
-                    time.sleep(3)
+                    time.sleep(2)
 
         except KeyboardInterrupt:
             log("Watcher stopped by user.")
