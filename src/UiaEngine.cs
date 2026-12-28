@@ -476,6 +476,34 @@ namespace AntigravityAutoCompact
             return false;
         }
 
+        private static bool HasForceSendButton(AutomationElement root, Rect inputRect)
+        {
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.TreeScope = TreeScope.Element;
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                    foreach (AutomationElement b in btns)
+                    {
+                        string bn = b.Cached.Name ?? "";
+                        if (!ForceBtnRegex.IsMatch(bn)) continue;
+                        Rect r = b.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
+                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect)
         {
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
@@ -497,19 +525,20 @@ namespace AntigravityAutoCompact
                         if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
                         if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
 
-                        bool invoked = false;
-                        try
+                        // Use real mouse click first (Chromium/React occasionally ignores UIA InvokePattern on queued-bar buttons)
+                        Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
+                        Thread.Sleep(200);
+                        if (HasForceSendButton(root, inputRect))
                         {
-                            object ip;
-                            if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                            try
                             {
-                                ((InvokePattern)ip).Invoke();
-                                invoked = true;
+                                object ip;
+                                if (b.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                                    ((InvokePattern)ip).Invoke();
                             }
+                            catch { }
+                            Thread.Sleep(150);
                         }
-                        catch { }
-                        if (!invoked)
-                            Native.ClickAt((int)(r.X + r.Width / 2.0), (int)(r.Y + r.Height / 2.0));
                         return true;
                     }
                 }
@@ -556,7 +585,7 @@ namespace AntigravityAutoCompact
             int charDelayMs   = isFast ? 0   : 28;
             int slashWaitMs   = isFast ? 220 : 450;
             int enterWaitMs   = isFast ? 140 : 280;
-            int verifyPollMs  = isFast ? 1600 : 2000;
+            int forcePollMs   = isFast ? 1000 : 1300;
             int postHoldMs    = isFast ? 0   : 1800;
 
             if (switched)
@@ -622,38 +651,31 @@ namespace AntigravityAutoCompact
             }
             catch { }
 
-            // Closed-loop check 2: poll transcript.jsonl byte growth (ground truth) AND click queued force-send if needed
-            bool verified = false;
+            // Closed-loop UI check: click queued force-send if it appears, then verify UI cleared
             bool forceClicked = false;
-            var verifySw = Stopwatch.StartNew();
-            while (verifySw.ElapsedMilliseconds < verifyPollMs)
+            if (forceSend)
             {
-                if (beforeLen >= 0 && GetFileLengthSafe(transcriptPath) > beforeLen)
-                {
-                    verified = true;
-                    break;
-                }
-                if (forceSend && !forceClicked)
+                var pollSw = Stopwatch.StartNew();
+                while (pollSw.ElapsedMilliseconds < forcePollMs)
                 {
                     if (TryClickForceSendOnce(root, ir))
                     {
                         forceClicked = true;
-                        Thread.Sleep(180);
-                        continue;
+                        Thread.Sleep(220);
+                        break;
                     }
+                    Thread.Sleep(70);
                 }
-                Thread.Sleep(70);
             }
-            if (!verified && beforeLen >= 0 && GetFileLengthSafe(transcriptPath) > beforeLen)
-                verified = true;
+
+            bool inputStillHasText = IsInputNonEmpty(inputEl);
+            bool queueStillThere = forceSend && HasForceSendButton(root, ir);
 
             string resultTag;
-            if (verified)
-                resultTag = forceClicked ? "OK:FORCE_SENT|verified=yes" : "OK:SENT|verified=yes";
-            else if (beforeLen < 0)
-                resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
-            else
+            if (inputStillHasText || queueStillThere)
                 resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : "WARN:UNVERIFIED";
+            else
+                resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
 
             if (restoreView)
             {

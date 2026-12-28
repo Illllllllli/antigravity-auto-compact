@@ -183,7 +183,7 @@ namespace AntigravityAutoCompact
                     { "detail_sent", "已直接提交" },
                     { "detail_force", "已强制发送" },
                     { "detail_changed", "对话状态已变化" },
-                    { "detail_unverified", "未确认提交，60 秒后自动重试" },
+                    { "detail_unverified", "未确认提交，60 秒后复检" },
                     { "test_title", "测试线程（不会操作界面）" },
                 };
             }
@@ -222,7 +222,7 @@ namespace AntigravityAutoCompact
                     { "detail_sent", "已直接提交" },
                     { "detail_force", "已強制傳送" },
                     { "detail_changed", "對話狀態已變更" },
-                    { "detail_unverified", "未確認提交，60 秒後自動重試" },
+                    { "detail_unverified", "未確認提交，60 秒後複檢" },
                     { "test_title", "測試執行緒（不會操作介面）" },
                 };
             }
@@ -259,7 +259,7 @@ namespace AntigravityAutoCompact
                 { "detail_sent", "submitted" },
                 { "detail_force", "force-sent" },
                 { "detail_changed", "thread state changed" },
-                { "detail_unverified", "submission unverified, retrying in 60s" },
+                { "detail_unverified", "submission unverified, rechecking in 60s" },
                 { "test_title", "Test Thread (No UI Click)" },
             };
         }
