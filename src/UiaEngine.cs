@@ -748,6 +748,13 @@ namespace AntigravityAutoCompact
                 SendKeys.SendWait("{ENTER}");
                 Thread.Sleep(enterWaitMs);
             }
+            else if (slashCmd.StartsWith("/"))
+            {
+                // Bare slash command (e.g. "/compact"): 1st Enter only picks the command chip;
+                // a 2nd Enter is required to actually submit it.
+                SendKeys.SendWait("{ENTER}");
+                Thread.Sleep(enterWaitMs);
+            }
 
             // Closed-loop check 1: if input box still has text (lag ate Enter), re-press Enter up to 2 times
             for (int retry = 0; retry < 2; retry++)
