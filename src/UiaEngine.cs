@@ -445,6 +445,23 @@ namespace AntigravityAutoCompact
 
         private static bool IsInputNonEmpty(AutomationElement inputEl)
         {
+            // Chromium contentEditable ComboBox keeps ValuePattern empty; read TextPattern first
+            try
+            {
+                object tp;
+                if (inputEl.TryGetCurrentPattern(TextPattern.Pattern, out tp))
+                {
+                    string t = ((TextPattern)tp).DocumentRange.GetText(200);
+                    if (t != null) t = t.Trim();
+                    string name = "";
+                    try { name = (inputEl.Current.Name ?? "").Trim(); } catch { }
+                    if (!string.IsNullOrEmpty(t) &&
+                        !string.Equals(t, name, StringComparison.OrdinalIgnoreCase) &&
+                        !InputNameRegex.IsMatch(t))
+                        return true;
+                }
+            }
+            catch { }
             try
             {
                 object vp;
@@ -537,15 +554,15 @@ namespace AntigravityAutoCompact
             int switchTimeout = isFast ? 500 : 900;
             int charDelayMs   = isFast ? 0   : 28;
             int slashWaitMs   = isFast ? 220 : 450;
-            int enterWaitMs   = isFast ? 140 : 280;
-            int forcePollMs   = isFast ? 1000 : 1300;
+            int enterWaitMs   = isFast ? 160 : 280;
+            int forcePollMs   = isFast ? 1500 : 1800;
             int postHoldMs    = isFast ? 0   : 1800;
 
             if (switched)
             {
                 if (!SwitchToConversation(root, cidLower, targetEntry.Element, switchTimeout))
                     return "SKIP:SWITCH_FAILED";
-                if (!isFast) Thread.Sleep(350);
+                Thread.Sleep(isFast ? 180 : 350);
             }
 
             AutomationElement inputEl = WaitForChatInput(root, 800);
