@@ -60,10 +60,46 @@ namespace AntigravityAutoCompact
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
         public static extern bool IsIconic(IntPtr hWnd);
+
+        public static bool ForceForeground(IntPtr target)
+        {
+            if (target == IntPtr.Zero) return false;
+            if (GetForegroundWindow() == target) return true;
+            uint curTid = GetCurrentThreadId();
+            uint fgPid;
+            IntPtr fg = GetForegroundWindow();
+            uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+            bool attached = false;
+            if (fgTid != 0 && fgTid != curTid)
+                attached = AttachThreadInput(curTid, fgTid, true);
+            try
+            {
+                if (IsIconic(target)) ShowWindow(target, 9);
+                BringWindowToTop(target);
+                SetForegroundWindow(target);
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(curTid, fgTid, false);
+            }
+            return GetForegroundWindow() == target;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
@@ -640,10 +676,10 @@ namespace AntigravityAutoCompact
             if (wasMinimized)
             {
                 Native.ShowWindow(hwnd, 9);
-                Thread.Sleep(180);
+                Thread.Sleep(200);
             }
-            Native.SetForegroundWindow(hwnd);
-            Thread.Sleep(80);
+            Native.ForceForeground(hwnd);
+            Thread.Sleep(100);
 
             AutomationElement root = AutomationElement.FromHandle(hwnd);
             var links = GetSidebarLinks(root);
@@ -780,13 +816,27 @@ namespace AntigravityAutoCompact
             {
                 if (switched)
                 {
+                    // Ensure Antigravity is foreground before switching back to the original conversation,
+                    // even if the user was not focused on Antigravity or clicked another app mid-compact.
+                    Native.ForceForeground(hwnd);
+                    Thread.Sleep(60);
+
                     bool restored = false;
                     if (!string.IsNullOrEmpty(origCid))
-                        restored = SwitchToConversation(root, origCid, origEl, 650);
-                    if (!restored)
+                    {
+                        // Pass null so SwitchToConversation always queries a fresh non-stale sidebar element
+                        restored = SwitchToConversation(root, origCid, null, 850);
+                        if (!restored)
+                        {
+                            Thread.Sleep(150);
+                            Native.ForceForeground(hwnd);
+                            restored = SwitchToConversation(root, origCid, null, 850);
+                        }
+                    }
+                    if (!restored && Native.GetForegroundWindow() == hwnd)
                     {
                         SendKeys.SendWait("%{LEFT}");
-                        Thread.Sleep(180);
+                        Thread.Sleep(200);
                         if (!string.IsNullOrEmpty(origCid) &&
                             string.Equals(GetActiveConversationId(root), origCid, StringComparison.OrdinalIgnoreCase))
                         {
@@ -809,7 +859,7 @@ namespace AntigravityAutoCompact
                     Native.ShowWindow(hwnd, 6); // SW_MINIMIZE
                 Native.SetCursorPos(prevPt.X, prevPt.Y);
                 if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
-                    Native.SetForegroundWindow(prevHwnd);
+                    Native.ForceForeground(prevHwnd);
             }
 
             resultTag += "|ms=" + totalSw.ElapsedMilliseconds;
