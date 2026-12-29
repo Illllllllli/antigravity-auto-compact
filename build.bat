@@ -16,7 +16,7 @@ if errorlevel 1 (
 )
 
 echo [2/2] Compiling standalone AntigravityAutoCompact.exe ...
-"%CSC%" /nologo /utf8output /target:winexe /optimize+ /win32icon:app.ico /out:AntigravityAutoCompact.exe /lib:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll src\ConfigAndI18n.cs src\UiaEngine.cs src\PopupForm.cs src\Watcher.cs src\Program.cs
+"%CSC%" /nologo /utf8output /target:winexe /optimize+ /win32icon:app.ico /out:AntigravityAutoCompact.exe /lib:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll src\ConfigAndI18n.cs src\UiaEngine.cs src\PopupForm.cs src\DashboardForm.cs src\Watcher.cs src\Program.cs
 if errorlevel 1 (
     echo [ERROR] Build failed.
     exit /b 1

@@ -305,50 +305,6 @@ namespace AntigravityAutoCompact
                     Visible = true
                 };
 
-                var menu = new ContextMenuStrip
-                {
-                    Renderer = new ModernDarkRenderer(),
-                    ShowImageMargin = false,
-                    Font = new Font(tr["font"], 9.5f),
-                    Padding = new Padding(4, 6, 4, 6)
-                };
-
-                Func<string, bool, ToolStripMenuItem> makeItem = (text, enabled) =>
-                    new ToolStripMenuItem(text)
-                    {
-                        Enabled = enabled,
-                        Padding = new Padding(10, 6, 14, 6)
-                    };
-
-                var itemStatus = makeItem(tr["init"], false);
-                var itemToggle = makeItem(tr["pause"], true);
-                var itemMode = makeItem(cfg.SpeedMode == "visual" ? tr["mode_visual"] : tr["mode_fast"], true);
-                var itemThreads = makeItem(tr["threads_menu"], true);
-                var itemTest = makeItem(tr["test"], true);
-                var itemConfig = makeItem(tr["config"], true);
-                var itemLog = makeItem(tr["log"], true);
-                var itemAutoStart = makeItem(IsAutoStartEnabled() ? tr["autostart_on"] : tr["autostart_off"], true);
-                var itemUpdate = makeItem(string.Format(tr["check_update"], AppConfig.AppVersion), true);
-                var itemExit = makeItem(tr["exit"], true);
-
-                // Placeholder so WinForms renders the submenu arrow
-                itemThreads.DropDownItems.Add(makeItem(tr["threads_empty"], false));
-
-                menu.Items.Add(itemStatus);
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(itemToggle);
-                menu.Items.Add(itemMode);
-                menu.Items.Add(itemThreads);
-                menu.Items.Add(itemTest);
-                menu.Items.Add(itemConfig);
-                menu.Items.Add(itemLog);
-                menu.Items.Add(itemAutoStart);
-                menu.Items.Add(itemUpdate);
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(itemExit);
-
-                tray.ContextMenuStrip = menu;
-
                 WatcherService watcher = null;
                 Action refreshUi = () =>
                 {
@@ -356,15 +312,11 @@ namespace AntigravityAutoCompact
                     if (watcher.IsPaused)
                     {
                         tray.Icon = iconPaused;
-                        itemToggle.Text = tr["resume"];
-                        itemStatus.Text = string.Format(tr["status_pause"], watcher.CompactedCount);
                         tray.Text = tr["tip_pause"];
                     }
                     else
                     {
                         tray.Icon = iconActive;
-                        itemToggle.Text = tr["pause"];
-                        itemStatus.Text = string.Format(tr["status_run"], watcher.MaxCtxK, watcher.CompactedCount, watcher.LastScan);
                         string tip = string.Format(tr["tip_run"], watcher.MaxCtxK, watcher.CompactedCount);
                         tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
                     }
@@ -372,87 +324,10 @@ namespace AntigravityAutoCompact
 
                 watcher = new WatcherService(uiHost, refreshUi);
 
-                itemToggle.Click += (s, e) =>
-                {
-                    watcher.IsPaused = !watcher.IsPaused;
-                };
-
-                itemMode.Click += (s, e) =>
-                {
-                    AppConfig cur = AppConfig.Load();
-                    string next = cur.SpeedMode == "visual" ? "fast" : "visual";
-                    AppConfig.SetSpeedMode(next);
-                    itemMode.Text = next == "visual" ? tr["mode_visual"] : tr["mode_fast"];
-                };
-
-                itemThreads.DropDownOpening += (s, e) =>
-                {
-                    itemThreads.DropDownItems.Clear();
-                    var drop = itemThreads.DropDown as ToolStripDropDownMenu;
-                    if (drop != null)
-                    {
-                        drop.Renderer = new ModernDarkRenderer();
-                        drop.ShowImageMargin = false;
-                    }
-
-                    AppConfig curCfg = AppConfig.Load();
-                    var threads = watcher.GetRecentThreads();
-                    if (threads.Count == 0)
-                    {
-                        itemThreads.DropDownItems.Add(makeItem(tr["threads_empty"], false));
-                        return;
-                    }
-
-                    int limit = Math.Min(15, threads.Count);
-                    int[] presets = new[] { 150000, 200000, 250000, 300000, 400000 };
-                    for (int i = 0; i < limit; i++)
-                    {
-                        ThreadSnapshot snap = threads[i];
-                        int ovVal;
-                        bool hasOv = curCfg.TryGetOverride(snap.Cid, snap.Title, out ovVal);
-                        string tagStr = !hasOv
-                            ? string.Format("{0}K", curCfg.ThresholdTokens / 1000)
-                            : (ovVal <= 0 ? tr["thread_disabled_tag"] : (ovVal / 1000) + "K");
-                        string shortTitle = snap.Title.Length > 20 ? snap.Title.Substring(0, 20) + "…" : snap.Title;
-                        string label = string.Format("{0} ({1}) · {2}K  [{3}]",
-                            shortTitle, snap.CidShort, snap.CtxTokens / 1000, tagStr);
-
-                        var subItem = makeItem(label, true);
-                        var subDrop = subItem.DropDown as ToolStripDropDownMenu;
-                        if (subDrop != null)
-                        {
-                            subDrop.Renderer = new ModernDarkRenderer();
-                            subDrop.ShowImageMargin = false;
-                        }
-
-                        string capCid = snap.Cid;
-                        var optDefault = makeItem((!hasOv ? "✓  " : "    ") + string.Format(tr["thread_default"], curCfg.ThresholdTokens / 1000), true);
-                        optDefault.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, null);
-                        subItem.DropDownItems.Add(optDefault);
-                        subItem.DropDownItems.Add(new ToolStripSeparator());
-
-                        foreach (int pv in presets)
-                        {
-                            int capVal = pv;
-                            bool sel = hasOv && ovVal == capVal;
-                            var optPreset = makeItem((sel ? "✓  " : "    ") + (capVal / 1000) + "K", true);
-                            optPreset.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, capVal);
-                            subItem.DropDownItems.Add(optPreset);
-                        }
-
-                        subItem.DropDownItems.Add(new ToolStripSeparator());
-                        bool disSel = hasOv && ovVal <= 0;
-                        var optDisable = makeItem((disSel ? "✓  " : "") + tr["thread_disable"], true);
-                        optDisable.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, 0);
-                        subItem.DropDownItems.Add(optDisable);
-
-                        itemThreads.DropDownItems.Add(subItem);
-                    }
-                };
-
                 string foundUpdateUrl = null;
                 string foundUpdateExeUrl = null;
                 string foundUpdateVer = null;
+                bool updateBusy = false;
 
                 Action<string, string, string> startAutoUpdate = (ver, exeUrl, relUrl) =>
                 {
@@ -461,8 +336,9 @@ namespace AntigravityAutoCompact
                         try { Process.Start(relUrl); } catch { }
                         return;
                     }
-                    itemUpdate.Enabled = false;
-                    itemUpdate.Text = string.Format(tr["downloading_update"], ver);
+                    if (updateBusy) return;
+                    updateBusy = true;
+                    tray.ShowBalloonTip(4000, "Antigravity Auto-Compact", string.Format(tr["downloading_update"], ver), ToolTipIcon.Info);
                     ThreadPool.QueueUserWorkItem(_ =>
                     {
                         string curExe = Application.ExecutablePath;
@@ -473,6 +349,7 @@ namespace AntigravityAutoCompact
                         {
                             uiHost.BeginInvoke((Action)(() =>
                             {
+                                updateBusy = false;
                                 if (dlOk)
                                 {
                                     Logger.Log(string.Format("Self-updating from v{0} to v{1}", AppConfig.AppVersion, ver));
@@ -480,8 +357,6 @@ namespace AntigravityAutoCompact
                                 }
                                 else
                                 {
-                                    itemUpdate.Enabled = true;
-                                    itemUpdate.Text = string.Format(tr["update_available_menu"], ver);
                                     var fallback = MessageBox.Show(
                                         string.Format(tr["update_dl_err_msg"], dlErr ?? "unknown"),
                                         string.Format(tr["update_available_title"], ver),
@@ -499,6 +374,7 @@ namespace AntigravityAutoCompact
 
                 Action<bool> runUpdateCheck = (silent) =>
                 {
+                    if (updateBusy) return;
                     if (!silent && !string.IsNullOrEmpty(foundUpdateVer))
                     {
                         var r = MessageBox.Show(
@@ -509,11 +385,7 @@ namespace AntigravityAutoCompact
                             startAutoUpdate(foundUpdateVer, foundUpdateExeUrl, foundUpdateUrl);
                         return;
                     }
-                    if (!silent)
-                    {
-                        itemUpdate.Enabled = false;
-                        itemUpdate.Text = tr["checking_update"];
-                    }
+                    updateBusy = true;
                     ThreadPool.QueueUserWorkItem(_ =>
                     {
                         string latestVer, relUrl, exeUrl, err;
@@ -522,10 +394,9 @@ namespace AntigravityAutoCompact
                         {
                             uiHost.BeginInvoke((Action)(() =>
                             {
-                                itemUpdate.Enabled = true;
+                                updateBusy = false;
                                 if (!ok)
                                 {
-                                    itemUpdate.Text = string.Format(tr["check_update"], AppConfig.AppVersion);
                                     if (!silent)
                                         MessageBox.Show(string.Format(tr["update_err_msg"], err ?? "unknown"),
                                             "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -539,7 +410,6 @@ namespace AntigravityAutoCompact
                                     foundUpdateVer = latestVer;
                                     foundUpdateUrl = relUrl;
                                     foundUpdateExeUrl = exeUrl;
-                                    itemUpdate.Text = string.Format(tr["update_available_menu"], latestVer);
                                     if (silent)
                                     {
                                         tray.ShowBalloonTip(6000,
@@ -557,21 +427,17 @@ namespace AntigravityAutoCompact
                                             startAutoUpdate(latestVer, exeUrl, relUrl);
                                     }
                                 }
-                                else
+                                else if (!silent)
                                 {
-                                    itemUpdate.Text = string.Format(tr["check_update"], AppConfig.AppVersion);
-                                    if (!silent)
-                                        MessageBox.Show(
-                                            string.Format(tr["update_latest_msg"], AppConfig.AppVersion),
-                                            "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                    MessageBox.Show(
+                                        string.Format(tr["update_latest_msg"], AppConfig.AppVersion),
+                                        "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Information);
                                 }
                             }));
                         }
                         catch { }
                     });
                 };
-
-                itemUpdate.Click += (s, e) => runUpdateCheck(false);
 
                 // Silent background update check 5s after startup
                 ThreadPool.QueueUserWorkItem(_ =>
@@ -580,46 +446,76 @@ namespace AntigravityAutoCompact
                     runUpdateCheck(true);
                 });
 
-                itemTest.Click += (s, e) =>
+                DashboardForm activeDashboard = null;
+                var callbacks = new DashboardCallbacks
                 {
-                    AppConfig cur = AppConfig.Load();
-                    var curTr = I18n.Get(I18n.DetectLang(cur.Language));
-                    using (var popup = new PopupForm(
-                        curTr["test_title"], 215000, cur.CountdownSec, cur.CommandText, cur.RestorePreviousView, curTr, null))
+                    IsPaused = () => watcher.IsPaused,
+                    TogglePause = () => { watcher.IsPaused = !watcher.IsPaused; },
+                    GetMaxCtxK = () => watcher.MaxCtxK,
+                    GetCompactedCount = () => watcher.CompactedCount,
+                    GetLastScan = () => watcher.LastScan,
+                    GetThreads = () => watcher.GetRecentThreads(),
+                    IsAutoStart = IsAutoStartEnabled,
+                    ToggleAutoStart = () => SetAutoStart(!IsAutoStartEnabled()),
+                    ShowTestPopup = () =>
                     {
-                        popup.ShowDialog();
+                        AppConfig cur = AppConfig.Load();
+                        var curTr = I18n.Get(I18n.DetectLang(cur.Language));
+                        using (var popup = new PopupForm(
+                            curTr["test_title"], 215000, cur.CountdownSec, cur.CommandText, cur.RestorePreviousView, curTr, null))
+                        {
+                            popup.ShowDialog();
+                        }
+                    },
+                    OpenConfig = () =>
+                    {
+                        AppConfig.EnsureExists();
+                        try { Process.Start("notepad.exe", "\"" + AppConfig.ConfigPath + "\""); } catch { }
+                    },
+                    OpenLog = () =>
+                    {
+                        try
+                        {
+                            if (!File.Exists(AppConfig.LogPath)) File.WriteAllText(AppConfig.LogPath, "");
+                            Process.Start("notepad.exe", "\"" + AppConfig.LogPath + "\"");
+                        }
+                        catch { }
+                    },
+                    CheckUpdate = () => runUpdateCheck(false),
+                    GetAvailableUpdateVer = () => foundUpdateVer,
+                    ExitApp = () =>
+                    {
+                        watcher.Stop();
+                        tray.Visible = false;
+                        tray.Dispose();
+                        Application.Exit();
                     }
                 };
 
-                itemConfig.Click += (s, e) =>
+                Action toggleDashboard = () =>
                 {
-                    AppConfig.EnsureExists();
-                    try { Process.Start("notepad.exe", "\"" + AppConfig.ConfigPath + "\""); } catch { }
-                };
-
-                itemLog.Click += (s, e) =>
-                {
-                    try
+                    if (activeDashboard != null && !activeDashboard.IsDisposed)
                     {
-                        if (!File.Exists(AppConfig.LogPath)) File.WriteAllText(AppConfig.LogPath, "");
-                        Process.Start("notepad.exe", "\"" + AppConfig.LogPath + "\"");
+                        activeDashboard.Close();
+                        activeDashboard = null;
+                        return;
                     }
-                    catch { }
+                    activeDashboard = new DashboardForm(callbacks);
+                    activeDashboard.FormClosed += (s2, e2) => { activeDashboard = null; };
+                    activeDashboard.Show();
+                    Native.SetForegroundWindow(activeDashboard.Handle);
                 };
 
-                itemAutoStart.Click += (s, e) =>
+                tray.MouseUp += (s, e) =>
                 {
-                    bool next = !IsAutoStartEnabled();
-                    SetAutoStart(next);
-                    itemAutoStart.Text = next ? tr["autostart_on"] : tr["autostart_off"];
+                    if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
+                        toggleDashboard();
                 };
 
-                itemExit.Click += (s, e) =>
+                tray.BalloonTipClicked += (s, e) =>
                 {
-                    watcher.Stop();
-                    tray.Visible = false;
-                    tray.Dispose();
-                    Application.Exit();
+                    if (!string.IsNullOrEmpty(foundUpdateVer))
+                        runUpdateCheck(false);
                 };
 
                 watcher.Start();

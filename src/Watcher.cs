@@ -28,6 +28,7 @@ namespace AntigravityAutoCompact
         public string Cid;
         public string CidShort;
         public string Title;
+        public bool InSidebar;
         public int CtxTokens;
         public double MtimeAgeSec;
     }
@@ -248,13 +249,14 @@ namespace AntigravityAutoCompact
                             if (info == null) continue;
 
                             string cachedTitle = null;
-                            _cachedTitles.TryGetValue(cid, out cachedTitle);
+                            bool inSidebar = _cachedTitles.TryGetValue(cid, out cachedTitle) && !string.IsNullOrEmpty(cachedTitle);
                             string cidShort = cid.Substring(0, Math.Min(8, cid.Length));
                             snapshots.Add(new ThreadSnapshot
                             {
                                 Cid = cid,
                                 CidShort = cidShort,
-                                Title = string.IsNullOrEmpty(cachedTitle) ? cidShort : cachedTitle,
+                                Title = inSidebar ? cachedTitle : cidShort,
+                                InSidebar = inSidebar,
                                 CtxTokens = info.CtxTokens,
                                 MtimeAgeSec = info.MtimeAgeSec
                             });
