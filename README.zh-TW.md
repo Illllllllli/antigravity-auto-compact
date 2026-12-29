@@ -27,6 +27,7 @@
 - **排隊自動強制傳送 + 閉環校驗**：遇到背景等待（`>_`）導致訊息進入「排隊訊息」時自動點擊強制傳送（支援重新測距雙次補點），透過 UIA `TextPattern` 與排隊橫幅雙重校驗提交狀態，未確認則 60 秒後智慧複檢。
 - **無縫切回原畫面**：傳送完成後依精準 UUID 驗證切回原對話、還原原前景視窗與滑鼠座標；若原 Antigravity 為最小化狀態也會自動縮回。
 - **應用內一鍵自動更新**：啟動時背景靜默檢查 GitHub Releases，發現新版後可直接於應用內下載、驗證 PE 簽章並原地熱替換重啟，無需跳轉瀏覽器，設定完整保留。
+- **可選 iOS 桌面小工具**：內建 `sync_url` / `sync_token` 狀態推送，搭配免費 Cloudflare Worker 中轉 + iOS Scriptable 小工具腳本（見 [`ios-widget/`](ios-widget/README.md)），手機桌面即可查看各對話 Token 進度條。
 - **單檔 ~90 KB 零相依綠色版**：純原生 C# 撰寫（直接使用 Windows 10/11 內建的 .NET Framework 4.x，**無需 Python、無需 Node、無需任何執行環境**），支援高 DPI（Per-Monitor DPI v2）、三語自動適配與開機自動啟動。
 
 ---
@@ -92,6 +93,7 @@
 | `force_send_queued` | 進入排隊訊息時是否自動點擊強制傳送 |
 | `restore_previous_view` | 傳送完成後是否自動切回原對話、原視窗與原滑鼠位置 |
 | `thread_overrides` | 單對話獨立規則（8 位 ID 或標題 → 自訂閾值，`0` 表示停用），可直接於懸浮面板點選 |
+| `sync_url` / `sync_token` | 可選狀態推送網址與 Bearer Token，供 [iOS 桌面小工具](ios-widget/README.md) 讀取（留空則完全不外送） |
 
 ---
 

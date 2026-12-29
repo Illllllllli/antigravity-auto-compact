@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -30,6 +31,7 @@ namespace AntigravityAutoCompact
         public string Title;
         public string Project;
         public bool InSidebar;
+        public bool IsIdle;
         public int CtxTokens;
         public double MtimeAgeSec;
     }
@@ -193,6 +195,84 @@ namespace AntigravityAutoCompact
             return int.TryParse(v.ToString(), out n) ? n : 0;
         }
 
+        private void PushSyncSnapshotAsync(AppConfig cfg, List<ThreadSnapshot> snapshots)
+        {
+            if (string.IsNullOrEmpty(cfg.SyncUrl)) return;
+            string url = cfg.SyncUrl;
+            string token = cfg.SyncToken ?? "";
+            bool paused = _paused;
+            int maxCtxK = MaxCtxK;
+            int compacted = CompactedCount;
+            int defThresh = cfg.ThresholdTokens;
+
+            // Only push sidebar conversations (fallback to all if sidebar not yet cached)
+            var toSend = new List<ThreadSnapshot>();
+            foreach (var s in snapshots)
+                if (s.InSidebar) toSend.Add(s);
+            if (toSend.Count == 0) toSend = snapshots;
+
+            var threadList = new List<Dictionary<string, object>>();
+            int limit = Math.Min(20, toSend.Count);
+            for (int i = 0; i < limit; i++)
+            {
+                var s = toSend[i];
+                int ov;
+                bool hasOv = cfg.TryGetOverride(s.Cid, s.Title, out ov);
+                bool disabled = hasOv && ov <= 0;
+                int eff = disabled ? defThresh : (hasOv ? ov : defThresh);
+                threadList.Add(new Dictionary<string, object>
+                {
+                    { "cid", s.CidShort },
+                    { "title", s.Title },
+                    { "project", s.Project ?? "" },
+                    { "ctx_k", s.CtxTokens / 1000 },
+                    { "threshold_k", eff / 1000 },
+                    { "disabled", disabled },
+                    { "idle", s.IsIdle }
+                });
+            }
+
+            var payload = new Dictionary<string, object>
+            {
+                { "version", AppConfig.AppVersion },
+                { "updated_at", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") },
+                { "paused", paused },
+                { "max_ctx_k", maxCtxK },
+                { "compacted_count", compacted },
+                { "default_threshold_k", defThresh / 1000 },
+                { "threads", threadList }
+            };
+
+            string json;
+            try { json = new JavaScriptSerializer().Serialize(payload); }
+            catch { return; }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls;
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.UserAgent = "AntigravityAutoCompact/" + AppConfig.AppVersion;
+                    req.Timeout = 6000;
+                    req.ReadWriteTimeout = 6000;
+                    if (!string.IsNullOrEmpty(token))
+                        req.Headers["Authorization"] = "Bearer " + token;
+                    byte[] bytes = Encoding.UTF8.GetBytes(json);
+                    req.ContentLength = bytes.Length;
+                    using (var st = req.GetRequestStream())
+                        st.Write(bytes, 0, bytes.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        // Drain cleanly
+                    }
+                }
+                catch { }
+            });
+        }
+
         private void SleepInterruptible(int seconds)
         {
             for (int i = 0; i < seconds * 5 && !_stopRequested; i++)
@@ -261,6 +341,7 @@ namespace AntigravityAutoCompact
                                 Title = inSidebar ? cachedTitle : cidShort,
                                 Project = cachedProject,
                                 InSidebar = inSidebar,
+                                IsIdle = info.IsIdle,
                                 CtxTokens = info.CtxTokens,
                                 MtimeAgeSec = info.MtimeAgeSec
                             });
@@ -293,6 +374,7 @@ namespace AntigravityAutoCompact
                     MaxCtxK = maxCtx / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
                     NotifyStatus();
+                    PushSyncSnapshotAsync(cfg, snapshots);
 
                     if (candidates.Count > 0)
                     {

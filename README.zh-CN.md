@@ -27,6 +27,7 @@
 - **排队自动强制发送 + 闭环校验**：遇到后台等待（`>_`）导致消息进入「排队消息」时自动点击强制发送（支持重新测距双次补点），通过 UIA `TextPattern` 与排队横幅双重校验提交状态，未确认则 60 秒后智能复检。
 - **无缝切回现场**：发完后按精确 UUID 校验切回原对话、恢复原前台软件与原鼠标位置；若原 Antigravity 处于最小化状态还会自动缩回。
 - **应用内一键自动更新**：启动时后台静默检查 GitHub Releases，发现新版后可在应用内直接下载、校验 PE 签名并原地热替换重启，无需跳转浏览器，配置完整保留。
+- **可选 iOS 桌面小组件**：内置 `sync_url` / `sync_token` 状态推送，配套免费 Cloudflare Worker 中转 + iOS Scriptable 小组件脚本（见 [`ios-widget/`](ios-widget/README.md)），手机桌面直接看各对话 Token 进度条。
 - **单文件 ~90 KB 零依赖绿色版**：纯原生 C# 编写（直接利用 Windows 10/11 自带的 .NET Framework 4.x，**无需 Python、无需 Node、无需任何运行库**），支持高分屏（Per-Monitor DPI v2）、三语自动适配与开机自启。
 
 ---
@@ -92,6 +93,7 @@
 | `force_send_queued` | 进入排队消息时是否自动点击强制发送 |
 | `restore_previous_view` | 发送完成后是否自动切回原对话、原窗口与原鼠标位置 |
 | `thread_overrides` | 单对话独立规则（8 位 ID 或标题 → 自定义阈值，`0` 表示关闭），可直接在悬浮面板中点选 |
+| `sync_url` / `sync_token` | 可选状态推送地址与 Bearer Token，供 [iOS 桌面小组件](ios-widget/README.md) 拉取（留空则完全不外发） |
 
 ---
 

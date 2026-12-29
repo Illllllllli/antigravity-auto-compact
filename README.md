@@ -27,6 +27,7 @@ When running multiple concurrent agent threads in Antigravity Desktop:
 - **Force-Send Queued Messages & Closed-Loop Verification**: Automatically clicks the "Send now" button (with fresh-coordinate retry) if a background-waiting (`>_`) thread queues the message, verifies via UIA `TextPattern` & queued-banner checks, and smartly rechecks after 60s if unverified.
 - **Seamless View Restore**: Automatically switches back to the exact original conversation (verified by `Document` URL UUID), restores your previous foreground app & cursor position, and re-minimizes Antigravity if it was minimized.
 - **One-Click In-Place Self-Update**: Silently checks GitHub Releases on startup and supports one-click in-app download, PE signature verification, and seamless restart without leaving your desktop.
+- **Optional iOS Home Screen Widget**: Built-in `sync_url` / `sync_token` webhook push + ready-to-deploy Cloudflare Worker & iOS Scriptable widget ([`ios-widget/`](ios-widget/README.md)) to monitor all conversations' token bars from your iPhone for free.
 - **Single ~90 KB Zero-Dependency `.exe`**: Pure C# (.NET Framework 4.x built into Windows 10/11) — **no Python, no Node.js, no runtime install**, Per-Monitor DPI v2, trilingual UI (`en` / `zh-CN` / `zh-TW`), and Start with Windows.
 
 ---
@@ -92,6 +93,7 @@ Changes take effect automatically on the next scan cycle:
 | `force_send_queued` | Auto-click "Send now" if a background-waiting thread queues the command |
 | `restore_previous_view` | Restore previous Antigravity chat, foreground window, and cursor position |
 | `thread_overrides` | Per-conversation map (`8-char ID` or exact title → custom token threshold, or `0` to disable); editable directly in the tray dashboard |
+| `sync_url` / `sync_token` | Optional HTTPS endpoint & Bearer token to push live snapshots for the [iOS Widget](ios-widget/README.md) (leave empty to stay 100% offline) |
 
 ---
 

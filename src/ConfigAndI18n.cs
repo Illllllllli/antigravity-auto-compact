@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.3.0";
+        public const string AppVersion = "2.4.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -22,6 +22,8 @@ namespace AntigravityAutoCompact
         public string CommandText = "/compact";
         public bool ForceSendQueued = true;
         public bool RestorePreviousView = true;
+        public string SyncUrl = "";
+        public string SyncToken = "";
         public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -39,6 +41,8 @@ namespace AntigravityAutoCompact
             "  \"command_text\": \"/compact\",\r\n" +
             "  \"force_send_queued\": true,\r\n" +
             "  \"restore_previous_view\": true,\r\n" +
+            "  \"sync_url\": \"\",\r\n" +
+            "  \"sync_token\": \"\",\r\n" +
             "  \"thread_overrides\": {}\r\n" +
             "}\r\n";
 
@@ -73,6 +77,8 @@ namespace AntigravityAutoCompact
                 cfg.CommandText = string.IsNullOrEmpty(cmd) ? "/compact" : cmd;
                 cfg.ForceSendQueued = GetBool(dict, "force_send_queued", cfg.ForceSendQueued);
                 cfg.RestorePreviousView = GetBool(dict, "restore_previous_view", cfg.RestorePreviousView);
+                cfg.SyncUrl = GetStr(dict, "sync_url", cfg.SyncUrl).Trim();
+                cfg.SyncToken = GetStr(dict, "sync_token", cfg.SyncToken).Trim();
 
                 object ovObj;
                 if (dict.TryGetValue("thread_overrides", out ovObj) && ovObj != null)
@@ -149,6 +155,8 @@ namespace AntigravityAutoCompact
                 sb.AppendFormat("  \"command_text\": \"{0}\",\r\n", EscapeJsonStr(cfg.CommandText));
                 sb.AppendFormat("  \"force_send_queued\": {0},\r\n", cfg.ForceSendQueued ? "true" : "false");
                 sb.AppendFormat("  \"restore_previous_view\": {0},\r\n", cfg.RestorePreviousView ? "true" : "false");
+                sb.AppendFormat("  \"sync_url\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncUrl));
+                sb.AppendFormat("  \"sync_token\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncToken));
                 sb.Append("  \"thread_overrides\": {");
                 if (cfg.ThreadOverrides != null && cfg.ThreadOverrides.Count > 0)
                 {
