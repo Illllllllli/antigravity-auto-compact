@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.2.0";
+        public const string AppVersion = "2.3.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -20,7 +20,6 @@ namespace AntigravityAutoCompact
         public int CountdownSec = 5;
         public int CooldownSec = 900;
         public string CommandText = "/compact";
-        public string SpeedMode = "fast";
         public bool ForceSendQueued = true;
         public bool RestorePreviousView = true;
         public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -38,7 +37,6 @@ namespace AntigravityAutoCompact
             "  \"countdown_sec\": 5,\r\n" +
             "  \"cooldown_sec\": 900,\r\n" +
             "  \"command_text\": \"/compact\",\r\n" +
-            "  \"speed_mode\": \"fast\",\r\n" +
             "  \"force_send_queued\": true,\r\n" +
             "  \"restore_previous_view\": true,\r\n" +
             "  \"thread_overrides\": {}\r\n" +
@@ -73,8 +71,6 @@ namespace AntigravityAutoCompact
                 cfg.CooldownSec = Math.Max(60, GetInt(dict, "cooldown_sec", cfg.CooldownSec));
                 string cmd = GetStr(dict, "command_text", cfg.CommandText).Trim();
                 cfg.CommandText = string.IsNullOrEmpty(cmd) ? "/compact" : cmd;
-                string sm = GetStr(dict, "speed_mode", cfg.SpeedMode).Trim().ToLowerInvariant();
-                cfg.SpeedMode = (sm == "visual") ? "visual" : "fast";
                 cfg.ForceSendQueued = GetBool(dict, "force_send_queued", cfg.ForceSendQueued);
                 cfg.RestorePreviousView = GetBool(dict, "restore_previous_view", cfg.RestorePreviousView);
 
@@ -151,7 +147,6 @@ namespace AntigravityAutoCompact
                 sb.AppendFormat("  \"countdown_sec\": {0},\r\n", cfg.CountdownSec);
                 sb.AppendFormat("  \"cooldown_sec\": {0},\r\n", cfg.CooldownSec);
                 sb.AppendFormat("  \"command_text\": \"{0}\",\r\n", EscapeJsonStr(cfg.CommandText));
-                sb.AppendFormat("  \"speed_mode\": \"{0}\",\r\n", EscapeJsonStr(cfg.SpeedMode));
                 sb.AppendFormat("  \"force_send_queued\": {0},\r\n", cfg.ForceSendQueued ? "true" : "false");
                 sb.AppendFormat("  \"restore_previous_view\": {0},\r\n", cfg.RestorePreviousView ? "true" : "false");
                 sb.Append("  \"thread_overrides\": {");
@@ -187,21 +182,6 @@ namespace AntigravityAutoCompact
             if (thresholdTokens.HasValue && !string.IsNullOrEmpty(shortId))
                 cfg.ThreadOverrides[shortId] = thresholdTokens.Value <= 0 ? 0 : Math.Max(10000, thresholdTokens.Value);
             Save(cfg);
-        }
-
-        public static void SetSpeedMode(string mode)
-        {
-            EnsureExists();
-            try
-            {
-                string raw = File.ReadAllText(ConfigPath, Encoding.UTF8);
-                if (System.Text.RegularExpressions.Regex.IsMatch(raw, "\"speed_mode\"\\s*:\\s*\"[^\"]+\""))
-                    raw = System.Text.RegularExpressions.Regex.Replace(raw, "\"speed_mode\"\\s*:\\s*\"[^\"]+\"", "\"speed_mode\": \"" + mode + "\"");
-                else
-                    raw = raw.TrimEnd().TrimEnd('}') + ",\r\n  \"speed_mode\": \"" + mode + "\"\r\n}\r\n";
-                File.WriteAllText(ConfigPath, raw, new UTF8Encoding(false));
-            }
-            catch { }
         }
 
         private static string GetStr(Dictionary<string, object> d, string k, string def)

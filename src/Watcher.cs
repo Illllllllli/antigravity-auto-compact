@@ -28,6 +28,7 @@ namespace AntigravityAutoCompact
         public string Cid;
         public string CidShort;
         public string Title;
+        public string Project;
         public bool InSidebar;
         public int CtxTokens;
         public double MtimeAgeSec;
@@ -44,7 +45,7 @@ namespace AntigravityAutoCompact
         private readonly Dictionary<string, DateTime> _cooldownUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly object _snapLock = new object();
         private List<ThreadSnapshot> _recentThreads = new List<ThreadSnapshot>();
-        private Dictionary<string, string> _cachedTitles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, SidebarInfo> _cachedSidebar = new Dictionary<string, SidebarInfo>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastTitleFetchUtc = DateTime.MinValue;
 
         private volatile bool _stopRequested;
@@ -229,10 +230,10 @@ namespace AntigravityAutoCompact
 
                     if ((now - _lastTitleFetchUtc).TotalSeconds >= 90)
                     {
-                        var freshTitles = UiaEngine.GetSidebarMap();
-                        if (freshTitles.Count > 0)
+                        var freshSidebar = UiaEngine.GetSidebarInfoMap();
+                        if (freshSidebar.Count > 0)
                         {
-                            _cachedTitles = freshTitles;
+                            _cachedSidebar = freshSidebar;
                             _lastTitleFetchUtc = now;
                         }
                     }
@@ -248,14 +249,17 @@ namespace AntigravityAutoCompact
                             var info = InspectTranscript(fp, cfg.MinIdleSec);
                             if (info == null) continue;
 
-                            string cachedTitle = null;
-                            bool inSidebar = _cachedTitles.TryGetValue(cid, out cachedTitle) && !string.IsNullOrEmpty(cachedTitle);
+                            SidebarInfo sbInfo = null;
+                            bool inSidebar = _cachedSidebar.TryGetValue(cid, out sbInfo) && sbInfo != null && !string.IsNullOrEmpty(sbInfo.Title);
+                            string cachedTitle = inSidebar ? sbInfo.Title : null;
+                            string cachedProject = (inSidebar && !string.IsNullOrEmpty(sbInfo.Project)) ? sbInfo.Project : "";
                             string cidShort = cid.Substring(0, Math.Min(8, cid.Length));
                             snapshots.Add(new ThreadSnapshot
                             {
                                 Cid = cid,
                                 CidShort = cidShort,
                                 Title = inSidebar ? cachedTitle : cidShort,
+                                Project = cachedProject,
                                 InSidebar = inSidebar,
                                 CtxTokens = info.CtxTokens,
                                 MtimeAgeSec = info.MtimeAgeSec
@@ -292,10 +296,10 @@ namespace AntigravityAutoCompact
 
                     if (candidates.Count > 0)
                     {
-                        var sidebar = UiaEngine.GetSidebarMap();
+                        var sidebar = UiaEngine.GetSidebarInfoMap();
                         if (sidebar.Count > 0)
                         {
-                            _cachedTitles = sidebar;
+                            _cachedSidebar = sidebar;
                             _lastTitleFetchUtc = DateTime.UtcNow;
                         }
                         candidates.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
@@ -303,8 +307,9 @@ namespace AntigravityAutoCompact
                         foreach (var cand in candidates)
                         {
                             if (_stopRequested || _paused) break;
-                            string title;
-                            if (!sidebar.TryGetValue(cand.Cid, out title)) continue;
+                            SidebarInfo sbInfo;
+                            if (!sidebar.TryGetValue(cand.Cid, out sbInfo) || sbInfo == null) continue;
+                            string title = sbInfo.Title;
 
                             int effThresh = cfg.GetEffectiveThreshold(cand.Cid, title);
                             if (effThresh <= 0 || cand.CtxTokens < effThresh) continue;
@@ -330,7 +335,6 @@ namespace AntigravityAutoCompact
                                 string outTag = UiaEngine.RunCompactOnSta(
                                     targetCid,
                                     cfg.CommandText,
-                                    cfg.SpeedMode != "visual",
                                     cfg.ForceSendQueued,
                                     cfg.RestorePreviousView,
                                     fp);

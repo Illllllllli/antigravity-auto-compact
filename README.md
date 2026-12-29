@@ -21,11 +21,13 @@ When running multiple concurrent agent threads in Antigravity Desktop:
 
 - **Zero-Token Local Monitoring**: Polls only the tail of local `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` every 30s.
 - **Exact UUID Targeting**: Uses native Windows UI Automation (UIA) to match sidebar links by conversation UUID — never confuses identically named threads across projects.
-- **5-Second Non-Focus-Stealing Countdown**: Pops up a crisp native HiDPI dark warning card in the bottom-right corner without stealing keyboard focus, stays open with live progress during execution, and offers one-click **Cancel & Pause** or **Run Now**.
+- **60 FPS Win11 Glass Countdown Toast**: Pops up a native rounded dark card with a silky 60 FPS gradient progress bar in the bottom-right corner without stealing keyboard focus, stays open with a shimmering progress indicator during execution, and offers one-click **Cancel & Pause** or **Run Now**.
+- **Modern Floating Control Panel (Project-Grouped)**: Left- or right-click the tray icon to open a sleek Win11 popover dashboard showing active conversations **grouped by project**, live context progress bars, **dropdown threshold pickers** (global & per-thread), and **1-click per-thread enable/disable switches**.
 - **Real `/compact` Slash Command (IME-Proof)**: Uses Win32 `SendInput` (`KEYEVENTF_UNICODE`) to type `/compact` and press `Enter` so Antigravity actually converts it into a real slash command (even with Chinese/Japanese IME enabled).
-- **Force-Send Queued Messages**: Optional automatic click on the "Send now" button if a background-waiting (`>_`) thread queues the message.
+- **Force-Send Queued Messages & Closed-Loop Verification**: Automatically clicks the "Send now" button (with fresh-coordinate retry) if a background-waiting (`>_`) thread queues the message, verifies via UIA `TextPattern` & queued-banner checks, and smartly rechecks after 60s if unverified.
 - **Seamless View Restore**: Automatically switches back to the exact original conversation (verified by `Document` URL UUID), restores your previous foreground app & cursor position, and re-minimizes Antigravity if it was minimized.
-- **Single ~48 KB Zero-Dependency `.exe`**: Pure C# (.NET Framework 4.x built into Windows 10/11) — **no Python, no Node.js, no runtime install**. Includes Per-Monitor DPI v2 dark menu, trilingual UI (`en` / `zh-CN` / `zh-TW`), Fast/Visual speed mode toggle, live peak context status, pause/resume, and Start with Windows.
+- **One-Click In-Place Self-Update**: Silently checks GitHub Releases on startup and supports one-click in-app download, PE signature verification, and seamless restart without leaving your desktop.
+- **Single ~90 KB Zero-Dependency `.exe`**: Pure C# (.NET Framework 4.x built into Windows 10/11) — **no Python, no Node.js, no runtime install**, Per-Monitor DPI v2, trilingual UI (`en` / `zh-CN` / `zh-TW`), and Start with Windows.
 
 ---
 
@@ -50,12 +52,10 @@ When running multiple concurrent agent threads in Antigravity Desktop:
    ```
 2. Run `AntigravityAutoCompact.exe`.
 
-Right-click the green **`C`** icon in the system tray to:
-- View live peak context & compaction count
-- Switch between **Fast & Unobtrusive** and **Visual Confirm** modes
-- Test the 5-second countdown popup
-- Edit `config.json` (hot-reloaded automatically)
-- Toggle **Start with Windows**
+Click (left or right) the green **`C`** icon in the system tray to open the floating control panel:
+- View live peak context, compaction count, and active threads **grouped by project**
+- Pick global or per-thread thresholds from a dropdown (`100K`–`500K`), or toggle individual threads off
+- Pause/resume monitoring, test the countdown toast, open `config.json` / logs, toggle **Start with Windows**, or **one-click self-update**
 
 > **Tip**: Drag the green **`C`** icon out of the `^` overflow tray onto your Windows 11 taskbar, or enable **Antigravity Auto-Compact** under *Settings → Personalization → Taskbar → Other system tray icons*.
 
@@ -74,30 +74,30 @@ Changes take effect automatically on the next scan cycle:
   "countdown_sec": 5,
   "cooldown_sec": 900,
   "command_text": "/compact",
-  "speed_mode": "fast",
   "force_send_queued": true,
-  "restore_previous_view": true
+  "restore_previous_view": true,
+  "thread_overrides": {}
 }
 ```
 
 | Field | Description |
 | :--- | :--- |
 | `language` | `"auto"` (follows Windows UI), `"en"`, `"zh-CN"`, or `"zh-TW"` |
-| `threshold_tokens` | Context token threshold to trigger compaction (default `200000`) |
+| `threshold_tokens` | Global default context token threshold to trigger compaction (default `200000`) |
 | `poll_interval_sec` | How often to scan transcripts (default `30`s) |
 | `min_idle_sec` | Minimum quiet time after the last completed model turn (default `25`s) |
 | `countdown_sec` | Warning popup countdown before UI automation runs (default `5`s) |
-| `cooldown_sec` | Snooze/cooldown per thread after compact or cancel (default `900`s) |
+| `cooldown_sec` | Snooze/cooldown per thread after compact (default `900`s) |
 | `command_text` | Slash command to send (e.g. `"/compact"` or `"/compact continued"`) |
-| `speed_mode` | `"fast"` (quick unobtrusive switch-back) or `"visual"` (holds ~1.8s so you see it compact before returning) |
 | `force_send_queued` | Auto-click "Send now" if a background-waiting thread queues the command |
 | `restore_previous_view` | Restore previous Antigravity chat, foreground window, and cursor position |
+| `thread_overrides` | Per-conversation map (`8-char ID` or exact title → custom token threshold, or `0` to disable); editable directly in the tray dashboard |
 
 ---
 
 ## Safety & Privacy
 
-- 100% local — makes **zero** network requests.
+- 100% local operation — the **only** optional outbound request is checking GitHub Releases (`api.github.com`) for new versions.
 - Does not patch Antigravity binaries, inspect auth tokens, or call undocumented APIs.
 - Only reads your local `transcript.jsonl` token counts and interacts with the visible Antigravity desktop window via standard Windows Accessibility (UI Automation).
 

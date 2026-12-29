@@ -21,11 +21,13 @@
 
 - **零额度本地监测**：每 30 秒仅读取本地 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` 末尾，不调用任何 LLM。
 - **按 UUID 精准定位**：通过 Windows 原生 UI Automation 读取侧边栏链接的对话 UUID，哪怕多个项目里都叫 `工作线程1` 也绝不点错。
-- **提前 5 秒不抢焦提醒 + 执行中状态反馈**：右下角置顶弹出原生高清深色倒计时卡片（不抢键盘焦点），执行过程中保持显示进度并在完成后提示关闭，随时可点 **取消并暂停** 或 **立即执行**。
+- **60 FPS Win11 圆角深色提醒卡片**：右下角置顶弹出不抢键盘焦点的原生圆角卡片，采用 60 FPS 渐变胶囊进度条与呼吸状态灯，执行过程中保持流光进度反馈，随时可点 **取消并暂停** 或 **立即执行**。
+- **Win11 悬浮控制面板（按项目分组）**：左键或右键点托盘图标弹出深色悬浮面板，自动按项目分组展示活跃对话与实时上下文进度条，支持 **下拉列表选择全局/单对话阈值（100K–500K）** 与 **单对话一键禁用开关**。
 - **真正触发 `/compact`（无视中文输入法）**：通过 Win32 原生 `SendInput` (`KEYEVENTF_UNICODE`) 注入 `/compact` 并回车锁定斜杠指令，绝不会被中文输入法把 `/` 打成 `、` 或变成纯文本。
-- **排队自动强制发送**：遇到后台等待（`>_`）导致消息进入「排队消息」时，可选自动点击强制发送按钮。
-- **无缝切回现场**：发完后按精确 UUID 校验切回原对话、恢复原前台软件（如 Unity / Blender / 浏览器）与原鼠标位置；若原 Antigravity 处于最小化状态还会自动缩回。
-- **单文件 ~48 KB 零依赖绿色版**：纯原生 C# 编写（直接利用 Windows 10/11 自带的 .NET Framework 4.x，**无需 Python、无需 Node、无需任何运行库**），支持高分屏（Per-Monitor DPI v2）、深色右键菜单、三语自动适配、**极速无感 / 可见确认**一键切换与开机自启。
+- **排队自动强制发送 + 闭环校验**：遇到后台等待（`>_`）导致消息进入「排队消息」时自动点击强制发送（支持重新测距双次补点），通过 UIA `TextPattern` 与排队横幅双重校验提交状态，未确认则 60 秒后智能复检。
+- **无缝切回现场**：发完后按精确 UUID 校验切回原对话、恢复原前台软件与原鼠标位置；若原 Antigravity 处于最小化状态还会自动缩回。
+- **应用内一键自动更新**：启动时后台静默检查 GitHub Releases，发现新版后可在应用内直接下载、校验 PE 签名并原地热替换重启，无需跳转浏览器，配置完整保留。
+- **单文件 ~90 KB 零依赖绿色版**：纯原生 C# 编写（直接利用 Windows 10/11 自带的 .NET Framework 4.x，**无需 Python、无需 Node、无需任何运行库**），支持高分屏（Per-Monitor DPI v2）、三语自动适配与开机自启。
 
 ---
 
@@ -38,7 +40,7 @@
 ## 快速开始
 
 ### 方式一：直接下载单文件运行（推荐）
-1. 前往 [Releases](https://github.com/Illllllllli/antigravity-auto-compact/releases/latest) 直接下载 **`AntigravityAutoCompact.exe`**（仅 ~48 KB）。
+1. 前往 [Releases](https://github.com/Illllllllli/antigravity-auto-compact/releases/latest) 直接下载 **`AntigravityAutoCompact.exe`**（仅 ~90 KB）。
 2. 双击运行即可（首次启动会自动在同目录生成 `config.json`）。
 
 ### 方式二：从源码一键编译
@@ -50,12 +52,10 @@
    ```
 2. 双击运行 `AntigravityAutoCompact.exe`。
 
-右键任务栏右下角绿色 **`C`** 图标即可：
-- 查看当前最高上下文与已压缩次数
-- 一键切换 **极速无感 / 可见确认** 模式
-- 测试 5 秒倒计时弹窗
-- 打开并编辑 `config.json`（保存后自动热生效）
-- 开关 **开机自启**
+左键或右键任务栏右下角绿色 **`C`** 图标，弹出悬浮控制面板即可：
+- 按项目分组查看所有活跃对话的实时上下文进度
+- 通过下拉列表调整**全局默认阈值**或**单个对话的独立阈值**，或一键开关禁用指定对话
+- 一键暂停/恢复监控、测试 60 FPS 倒计时弹窗、编辑 `config.json`、查看日志、开关开机自启或**一键检查并自动更新**
 
 > **小技巧**：可以直接把绿色 **`C`** 图标从 `^` 折叠区拖到外部任务栏，或在 **设置 → 个性化 → 任务栏 → 其他系统托盘图标** 中打开 **`Antigravity Auto-Compact`**。
 
@@ -74,30 +74,30 @@
   "countdown_sec": 5,
   "cooldown_sec": 900,
   "command_text": "/compact",
-  "speed_mode": "fast",
   "force_send_queued": true,
-  "restore_previous_view": true
+  "restore_previous_view": true,
+  "thread_overrides": {}
 }
 ```
 
 | 字段 | 说明 |
 | :--- | :--- |
 | `language` | `"auto"`（跟随系统）、`"en"`、`"zh-CN"` 或 `"zh-TW"` |
-| `threshold_tokens` | 触发自动压缩的上下文阈值（默认 `200000`） |
+| `threshold_tokens` | 全局默认自动压缩上下文阈值（默认 `200000`） |
 | `poll_interval_sec` | 扫描间隔秒数（默认 `30`） |
 | `min_idle_sec` | 上一轮模型完成后至少静默多久才触发（默认 `25`） |
 | `countdown_sec` | 操作前端前的倒计时提醒秒数（默认 `5`） |
-| `cooldown_sec` | 单线程压缩或取消后的免打扰冷却秒数（默认 `900`） |
+| `cooldown_sec` | 单线程压缩后的免打扰冷却秒数（默认 `900`） |
 | `command_text` | 发送的斜杠指令（如 `"/compact"` 或 `"/compact 已压缩"`） |
-| `speed_mode` | `"fast"`（极速无感，发完秒切回）或 `"visual"`（可见确认，发完停留约 1.8 秒让你看清后再切回），也可在托盘右键一键切换 |
 | `force_send_queued` | 进入排队消息时是否自动点击强制发送 |
 | `restore_previous_view` | 发送完成后是否自动切回原对话、原窗口与原鼠标位置 |
+| `thread_overrides` | 单对话独立规则（8 位 ID 或标题 → 自定义阈值，`0` 表示关闭），可直接在悬浮面板中点选 |
 
 ---
 
 ## 安全与隐私
 
-- 100% 本地运行，**零网络请求**。
+- 100% 本地监控运行，唯一的外网请求仅用于按需检查 GitHub Releases（`api.github.com`）新版本。
 - 不修改 Antigravity 客户端文件、不读取账号凭据、不调用未公开接口。
 - 仅读取本地对话日志的 token 计数，并通过 Windows 标准无障碍接口（UI Automation）与可见窗口交互。
 

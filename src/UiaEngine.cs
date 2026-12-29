@@ -143,12 +143,22 @@ namespace AntigravityAutoCompact
     internal sealed class SidebarEntry
     {
         public string Title;
+        public string Project;
         public AutomationElement Element;
+    }
+
+    internal sealed class SidebarInfo
+    {
+        public string Title;
+        public string Project;
     }
 
     internal static class UiaEngine
     {
         private static readonly Regex CidUrlRegex = new Regex(@"/c/([0-9a-fA-F\-]{36})(?:[?#]|$)", RegexOptions.Compiled);
+        private static readonly Regex ProjectSuffixRegex = new Regex(@",\s*(这台电脑|這台電腦|This computer|Local).*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ProjectOptsRegex = new Regex(@"^(项目选项|專案選項|Project options)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex StandaloneSecRegex = new Regex(@"^(对话|對話|Conversations|Other conversations|其他对话|其他對話)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately|^发送$|^傳送$|^Send$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex QueuedBannerRegex = new Regex(@"排队消息|排隊訊息|Queued", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -167,9 +177,9 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        public static Dictionary<string, string> GetSidebarMap()
+        public static Dictionary<string, SidebarInfo> GetSidebarInfoMap()
         {
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var map = new Dictionary<string, SidebarInfo>(StringComparer.OrdinalIgnoreCase);
             Process proc = FindAntigravityProcess();
             if (proc == null) return map;
             try
@@ -177,7 +187,7 @@ namespace AntigravityAutoCompact
                 AutomationElement root = AutomationElement.FromHandle(proc.MainWindowHandle);
                 var links = GetSidebarLinks(root);
                 foreach (var kv in links)
-                    map[kv.Key] = kv.Value.Title;
+                    map[kv.Key] = new SidebarInfo { Title = kv.Value.Title, Project = kv.Value.Project };
             }
             catch { }
             return map;
@@ -186,34 +196,66 @@ namespace AntigravityAutoCompact
         private static Dictionary<string, SidebarEntry> GetSidebarLinks(AutomationElement root)
         {
             var result = new Dictionary<string, SidebarEntry>(StringComparer.OrdinalIgnoreCase);
-            var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink);
+            var orCond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink));
             var cr = new CacheRequest();
+            cr.Add(AutomationElement.ControlTypeProperty);
             cr.Add(AutomationElement.NameProperty);
             cr.Add(ValuePattern.Pattern);
             cr.Add(ValuePattern.ValueProperty);
             cr.TreeScope = TreeScope.Element;
+
+            var items = new List<AutomationElement>();
             using (cr.Activate())
             {
-                AutomationElementCollection links = root.FindAll(TreeScope.Descendants, cond);
-                foreach (AutomationElement el in links)
+                AutomationElementCollection found = root.FindAll(TreeScope.Descendants, orCond);
+                foreach (AutomationElement el in found) items.Add(el);
+            }
+
+            string curProject = "";
+            for (int i = 0; i < items.Count; i++)
+            {
+                AutomationElement el = items[i];
+                try
                 {
-                    try
+                    ControlType ct = el.Cached.ControlType;
+                    string name = (el.Cached.Name ?? "").Trim();
+                    if (ct == ControlType.Button)
                     {
-                        object pat;
-                        if (!el.TryGetCachedPattern(ValuePattern.Pattern, out pat)) continue;
-                        string val = ((ValuePattern)pat).Cached.Value;
-                        if (string.IsNullOrEmpty(val)) continue;
-                        Match m = CidUrlRegex.Match(val);
-                        if (!m.Success) continue;
-                        string id = m.Groups[1].Value.ToLowerInvariant();
-                        result[id] = new SidebarEntry
+                        if (StandaloneSecRegex.IsMatch(name))
                         {
-                            Title = el.Cached.Name ?? "",
-                            Element = el
-                        };
+                            curProject = "";
+                            continue;
+                        }
+                        // A project header button is immediately followed by "项目选项" / "Project options" button
+                        if (i + 1 < items.Count && items[i + 1].Cached.ControlType == ControlType.Button)
+                        {
+                            string nextName = (items[i + 1].Cached.Name ?? "").Trim();
+                            if (ProjectOptsRegex.IsMatch(nextName) && name.Length > 0)
+                            {
+                                curProject = ProjectSuffixRegex.Replace(name, "").Trim();
+                                continue;
+                            }
+                        }
+                        continue;
                     }
-                    catch { }
+
+                    object pat;
+                    if (!el.TryGetCachedPattern(ValuePattern.Pattern, out pat)) continue;
+                    string val = ((ValuePattern)pat).Cached.Value;
+                    if (string.IsNullOrEmpty(val)) continue;
+                    Match m = CidUrlRegex.Match(val);
+                    if (!m.Success) continue;
+                    string id = m.Groups[1].Value.ToLowerInvariant();
+                    result[id] = new SidebarEntry
+                    {
+                        Title = name,
+                        Project = curProject,
+                        Element = el
+                    };
                 }
+                catch { }
             }
             return result;
         }
@@ -476,7 +518,7 @@ namespace AntigravityAutoCompact
             return string.Join(",", list.ToArray());
         }
 
-        public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
+        public static string RunCompactOnSta(string cidLower, string text, bool forceSend, bool restoreView, string transcriptPath)
         {
             string result = "ERR:UNKNOWN";
             Exception caught = null;
@@ -484,7 +526,7 @@ namespace AntigravityAutoCompact
             {
                 try
                 {
-                    result = RunCompact(cidLower, text, isFast, forceSend, restoreView, transcriptPath);
+                    result = RunCompact(cidLower, text, forceSend, restoreView, transcriptPath);
                 }
                 catch (Exception ex)
                 {
@@ -583,13 +625,12 @@ namespace AntigravityAutoCompact
             return true;
         }
 
-        private static string RunCompact(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
+        private static string RunCompact(string cidLower, string text, bool forceSend, bool restoreView, string transcriptPath)
         {
             Process proc = FindAntigravityProcess();
             if (proc == null) return "ERR:WINDOW_NOT_FOUND";
 
             var totalSw = Stopwatch.StartNew();
-            long beforeLen = GetFileLengthSafe(transcriptPath);
             IntPtr hwnd = proc.MainWindowHandle;
             IntPtr prevHwnd = Native.GetForegroundWindow();
             Native.POINT prevPt;
@@ -602,7 +643,7 @@ namespace AntigravityAutoCompact
                 Thread.Sleep(180);
             }
             Native.SetForegroundWindow(hwnd);
-            Thread.Sleep(isFast ? 80 : 180);
+            Thread.Sleep(80);
 
             AutomationElement root = AutomationElement.FromHandle(hwnd);
             var links = GetSidebarLinks(root);
@@ -617,18 +658,17 @@ namespace AntigravityAutoCompact
                 origEl = origEntry.Element;
             bool switched = !string.Equals(origCid, cidLower, StringComparison.OrdinalIgnoreCase);
 
-            int switchTimeout = isFast ? 500 : 900;
-            int charDelayMs   = isFast ? 0   : 28;
-            int slashWaitMs   = isFast ? 220 : 450;
-            int enterWaitMs   = isFast ? 160 : 280;
-            int forcePollMs   = isFast ? 1500 : 1800;
-            int postHoldMs    = isFast ? 0   : 1800;
+            const int switchTimeout = 500;
+            const int charDelayMs   = 0;
+            const int slashWaitMs   = 220;
+            const int enterWaitMs   = 160;
+            const int forcePollMs   = 1500;
 
             if (switched)
             {
                 if (!SwitchToConversation(root, cidLower, targetEntry.Element, switchTimeout))
                     return "SKIP:SWITCH_FAILED";
-                Thread.Sleep(isFast ? 180 : 350);
+                Thread.Sleep(180);
             }
 
             AutomationElement inputEl = WaitForChatInput(root, 800);
@@ -636,7 +676,7 @@ namespace AntigravityAutoCompact
 
             Rect ir = inputEl.Current.BoundingRectangle;
             Native.ClickAt((int)(ir.X + ir.Width / 2.0), (int)(ir.Y + ir.Height / 2.0));
-            Thread.Sleep(isFast ? 60 : 120);
+            Thread.Sleep(60);
 
             string oldClip = null;
             try
@@ -668,7 +708,7 @@ namespace AntigravityAutoCompact
                 try { Clipboard.SetText(suffixText); } catch { }
                 Thread.Sleep(45);
                 SendKeys.SendWait("^v");
-                Thread.Sleep(isFast ? 140 : 240);
+                Thread.Sleep(140);
                 SendKeys.SendWait("{ENTER}");
                 Thread.Sleep(enterWaitMs);
             }
@@ -738,7 +778,6 @@ namespace AntigravityAutoCompact
 
             if (restoreView)
             {
-                if (postHoldMs > 0) Thread.Sleep(postHoldMs);
                 if (switched)
                 {
                     bool restored = false;

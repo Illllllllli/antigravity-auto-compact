@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -43,7 +42,6 @@ namespace AntigravityAutoCompact
         private readonly System.Windows.Forms.Timer _refreshTimer;
 
         private AppConfig _cfg;
-        private List<ThreadSnapshot> _threads = new List<ThreadSnapshot>();
         private int _scrollOffset;
         private int _maxScroll;
         private Point _mousePos = new Point(-999, -999);
@@ -52,11 +50,21 @@ namespace AntigravityAutoCompact
         // Interactive hitboxes
         private RectangleF _rcPauseBtn;
         private RectangleF _rcVerBadge;
-        private RectangleF _rcModeCard;
         private RectangleF _rcThreshCard;
         private RectangleF _rcAutoStartCard;
         private RectangleF _rcListArea;
         private readonly RectangleF[] _rcFooter = new RectangleF[5];
+
+        private sealed class ListEntry
+        {
+            public bool IsHeader;
+            public string GroupName;
+            public int GroupCount;
+            public ThreadSnapshot Snap;
+            public float Y;
+            public float Height;
+        }
+        private readonly List<ListEntry> _entries = new List<ListEntry>();
 
         private sealed class RowHit
         {
@@ -67,8 +75,21 @@ namespace AntigravityAutoCompact
         }
         private readonly List<RowHit> _rowHits = new List<RowHit>();
 
-        private static readonly int[] GlobalPresets = new[] { 150000, 200000, 250000, 300000 };
-        private static readonly int[] ThreadPresets = new[] { 150000, 200000, 250000, 300000, 400000 };
+        // Inline overlay dropdown picker state
+        private sealed class PickerOption
+        {
+            public string Label;
+            public int? Value; // null = default (per-thread only)
+            public bool Selected;
+        }
+        private bool _pickerOpen;
+        private bool _pickerIsGlobal;
+        private string _pickerTargetCid;
+        private RectangleF _pickerRect;
+        private readonly List<PickerOption> _pickerOptions = new List<PickerOption>();
+        private readonly List<RectangleF> _pickerItemRects = new List<RectangleF>();
+
+        private static readonly int[] ThresholdChoices = new[] { 100000, 150000, 200000, 250000, 300000, 350000, 400000, 500000 };
 
         protected override CreateParams CreateParams
         {
@@ -92,8 +113,8 @@ namespace AntigravityAutoCompact
             using (Graphics g = CreateGraphics())
                 _scale = Math.Max(1.0f, g.DpiX / 96.0f);
 
-            int w = (int)(404 * _scale);
-            int h = (int)(516 * _scale);
+            int w = (int)(412 * _scale);
+            int h = (int)(540 * _scale);
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -126,14 +147,21 @@ namespace AntigravityAutoCompact
             KeyPreview = true;
             KeyDown += (s, e) =>
             {
-                if (e.KeyCode == Keys.Escape) SafeClose();
+                if (e.KeyCode == Keys.Escape)
+                {
+                    if (_pickerOpen) { _pickerOpen = false; Invalidate(); }
+                    else SafeClose();
+                }
             };
 
-            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1200 };
             _refreshTimer.Tick += (s, e) =>
             {
-                ReloadData();
-                Invalidate();
+                if (!_pickerOpen)
+                {
+                    ReloadData();
+                    Invalidate();
+                }
             };
             _refreshTimer.Start();
         }
@@ -152,7 +180,7 @@ namespace AntigravityAutoCompact
             {
                 int pref = DWMWCP_ROUND;
                 DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
-                int colorRef = (0x5A << 16) | (0x47 << 8) | 0x45; // #45475A subtle Win11 border
+                int colorRef = (0x5A << 16) | (0x47 << 8) | 0x45; // #45475A
                 DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref colorRef, sizeof(int));
             }
             catch { }
@@ -174,13 +202,13 @@ namespace AntigravityAutoCompact
             _rcPauseBtn = new RectangleF(Width - pad - 80f * s, 16f * s, 80f * s, 28f * s);
             _rcVerBadge = new RectangleF(pad + 132f * s, 18f * s, 74f * s, 21f * s);
 
-            float cardGap = 8f * s;
-            float cardW = (innerW - 2f * cardGap) / 3f;
+            // Clean 2-card quick control row (Global Threshold + Auto-Start)
+            float cardGap = 10f * s;
+            float cardW = (innerW - cardGap) / 2f;
             float cardY = 74f * s;
             float cardH = 48f * s;
-            _rcModeCard = new RectangleF(pad, cardY, cardW, cardH);
-            _rcThreshCard = new RectangleF(pad + cardW + cardGap, cardY, cardW, cardH);
-            _rcAutoStartCard = new RectangleF(pad + (cardW + cardGap) * 2f, cardY, cardW, cardH);
+            _rcThreshCard = new RectangleF(pad, cardY, cardW, cardH);
+            _rcAutoStartCard = new RectangleF(pad + cardW + cardGap, cardY, cardW, cardH);
 
             float listTop = 152f * s;
             float footerH = 46f * s;
@@ -201,23 +229,148 @@ namespace AntigravityAutoCompact
             var all = _cb.GetThreads();
             var sidebarOnly = new List<ThreadSnapshot>();
             foreach (var item in all)
-            {
                 if (item.InSidebar) sidebarOnly.Add(item);
-            }
-            _threads = sidebarOnly.Count > 0 ? sidebarOnly : all;
+            var source = sidebarOnly.Count > 0 ? sidebarOnly : all;
 
-            float rowH = 48f * _scale;
-            float totalH = _threads.Count * rowH;
-            _maxScroll = Math.Max(0, (int)Math.Ceiling(totalH - _rcListArea.Height));
+            // Group by Project name
+            string standaloneName = T("其他对话", "其他對話", "Other Conversations");
+            var groups = new Dictionary<string, List<ThreadSnapshot>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var snap in source)
+            {
+                string key = string.IsNullOrEmpty(snap.Project) ? standaloneName : snap.Project;
+                List<ThreadSnapshot> list;
+                if (!groups.TryGetValue(key, out list))
+                {
+                    list = new List<ThreadSnapshot>();
+                    groups[key] = list;
+                }
+                list.Add(snap);
+            }
+
+            // Sort projects: named projects first (by highest peak ctx desc), standalone last
+            var groupKeys = new List<string>(groups.Keys);
+            groupKeys.Sort((a, b) =>
+            {
+                bool aOther = string.Equals(a, standaloneName, StringComparison.OrdinalIgnoreCase);
+                bool bOther = string.Equals(b, standaloneName, StringComparison.OrdinalIgnoreCase);
+                if (aOther != bOther) return aOther ? 1 : -1;
+                int aMax = 0, bMax = 0;
+                foreach (var x in groups[a]) if (x.CtxTokens > aMax) aMax = x.CtxTokens;
+                foreach (var x in groups[b]) if (x.CtxTokens > bMax) bMax = x.CtxTokens;
+                return bMax.CompareTo(aMax);
+            });
+
+            _entries.Clear();
+            float s = _scale;
+            float hdrH = 26f * s;
+            float rowH = 46f * s;
+            float curY = 4f * s;
+
+            foreach (string gk in groupKeys)
+            {
+                var list = groups[gk];
+                list.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+                _entries.Add(new ListEntry
+                {
+                    IsHeader = true,
+                    GroupName = gk,
+                    GroupCount = list.Count,
+                    Y = curY,
+                    Height = hdrH
+                });
+                curY += hdrH;
+
+                foreach (var snap in list)
+                {
+                    _entries.Add(new ListEntry
+                    {
+                        IsHeader = false,
+                        GroupName = gk,
+                        Snap = snap,
+                        Y = curY,
+                        Height = rowH
+                    });
+                    curY += rowH;
+                }
+                curY += 4f * s;
+            }
+
+            _maxScroll = Math.Max(0, (int)Math.Ceiling(curY - _rcListArea.Height));
             if (_scrollOffset > _maxScroll) _scrollOffset = _maxScroll;
             if (_scrollOffset < 0) _scrollOffset = 0;
+        }
+
+        private void OpenGlobalPicker()
+        {
+            _pickerIsGlobal = true;
+            _pickerTargetCid = null;
+            _pickerOptions.Clear();
+            foreach (int v in ThresholdChoices)
+            {
+                _pickerOptions.Add(new PickerOption
+                {
+                    Label = (v / 1000) + "K tokens",
+                    Value = v,
+                    Selected = (_cfg.ThresholdTokens == v)
+                });
+            }
+            LayoutPicker(_rcThreshCard, 136f * _scale);
+            _pickerOpen = true;
+            Invalidate();
+        }
+
+        private void OpenThreadPicker(ThreadSnapshot snap, RectangleF anchor)
+        {
+            _pickerIsGlobal = false;
+            _pickerTargetCid = snap.Cid;
+            _pickerOptions.Clear();
+
+            int ov;
+            bool hasOv = _cfg.TryGetOverride(snap.Cid, snap.Title, out ov);
+            _pickerOptions.Add(new PickerOption
+            {
+                Label = T("默认 (" + (_cfg.ThresholdTokens / 1000) + "K)", "預設 (" + (_cfg.ThresholdTokens / 1000) + "K)", "Default (" + (_cfg.ThresholdTokens / 1000) + "K)"),
+                Value = null,
+                Selected = !hasOv
+            });
+            foreach (int v in ThresholdChoices)
+            {
+                _pickerOptions.Add(new PickerOption
+                {
+                    Label = (v / 1000) + "K",
+                    Value = v,
+                    Selected = (hasOv && ov == v)
+                });
+            }
+            LayoutPicker(anchor, 118f * _scale);
+            _pickerOpen = true;
+            Invalidate();
+        }
+
+        private void LayoutPicker(RectangleF anchor, float width)
+        {
+            float s = _scale;
+            float itemH = 26f * s;
+            float padV = 6f * s;
+            float totalH = _pickerOptions.Count * itemH + padV * 2f;
+
+            float x = Math.Max(10f * s, Math.Min(Width - width - 10f * s, anchor.Right - width));
+            float y = anchor.Bottom + 4f * s;
+            if (y + totalH > Height - 10f * s)
+                y = Math.Max(10f * s, anchor.Y - totalH - 4f * s);
+
+            _pickerRect = new RectangleF(x, y, width, totalH);
+            _pickerItemRects.Clear();
+            for (int i = 0; i < _pickerOptions.Count; i++)
+                _pickerItemRects.Add(new RectangleF(x + 4f * s, y + padV + i * itemH, width - 8f * s, itemH));
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
+            if (_pickerOpen) return;
             if (_maxScroll <= 0) return;
-            int step = (int)(36 * _scale);
+            int step = (int)(38 * _scale);
             _scrollOffset -= Math.Sign(e.Delta) * step;
             if (_scrollOffset < 0) _scrollOffset = 0;
             if (_scrollOffset > _maxScroll) _scrollOffset = _maxScroll;
@@ -228,24 +381,33 @@ namespace AntigravityAutoCompact
         {
             base.OnMouseMove(e);
             _mousePos = e.Location;
-            bool hand = _rcPauseBtn.Contains(_mousePos) ||
-                        _rcVerBadge.Contains(_mousePos) ||
-                        _rcModeCard.Contains(_mousePos) ||
-                        _rcThreshCard.Contains(_mousePos) ||
-                        _rcAutoStartCard.Contains(_mousePos);
-            if (!hand)
+            bool hand = false;
+
+            if (_pickerOpen)
             {
-                for (int i = 0; i < 5; i++)
-                    if (_rcFooter[i].Contains(_mousePos)) { hand = true; break; }
+                for (int i = 0; i < _pickerItemRects.Count; i++)
+                    if (_pickerItemRects[i].Contains(_mousePos)) { hand = true; break; }
             }
-            if (!hand && _rcListArea.Contains(_mousePos))
+            else
             {
-                foreach (var rh in _rowHits)
+                hand = _rcPauseBtn.Contains(_mousePos) ||
+                       _rcVerBadge.Contains(_mousePos) ||
+                       _rcThreshCard.Contains(_mousePos) ||
+                       _rcAutoStartCard.Contains(_mousePos);
+                if (!hand)
                 {
-                    if (rh.PillRect.Contains(_mousePos) || rh.SwitchRect.Contains(_mousePos))
+                    for (int i = 0; i < 5; i++)
+                        if (_rcFooter[i].Contains(_mousePos)) { hand = true; break; }
+                }
+                if (!hand && _rcListArea.Contains(_mousePos))
+                {
+                    foreach (var rh in _rowHits)
                     {
-                        hand = true;
-                        break;
+                        if (rh.PillRect.Contains(_mousePos) || rh.SwitchRect.Contains(_mousePos))
+                        {
+                            hand = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -266,59 +428,55 @@ namespace AntigravityAutoCompact
             base.OnMouseDown(e);
             PointF pt = e.Location;
 
-            if (e.Button == MouseButtons.Left)
+            // Handle overlay dropdown picker first
+            if (_pickerOpen)
             {
-                if (_rcPauseBtn.Contains(pt))
+                if (_pickerRect.Contains(pt) && e.Button == MouseButtons.Left)
                 {
-                    _cb.TogglePause();
-                    Invalidate();
-                    return;
+                    for (int i = 0; i < _pickerItemRects.Count; i++)
+                    {
+                        if (_pickerItemRects[i].Contains(pt))
+                        {
+                            var opt = _pickerOptions[i];
+                            if (_pickerIsGlobal && opt.Value.HasValue)
+                            {
+                                _cfg.ThresholdTokens = opt.Value.Value;
+                                AppConfig.Save(_cfg);
+                            }
+                            else if (!_pickerIsGlobal && !string.IsNullOrEmpty(_pickerTargetCid))
+                            {
+                                AppConfig.SetThreadOverride(_pickerTargetCid, opt.Value);
+                            }
+                            _pickerOpen = false;
+                            ReloadData();
+                            Invalidate();
+                            return;
+                        }
+                    }
                 }
-                if (_rcVerBadge.Contains(pt))
-                {
-                    SafeClose();
-                    _cb.CheckUpdate();
-                    return;
-                }
-                if (_rcModeCard.Contains(pt))
-                {
-                    string next = _cfg.SpeedMode == "visual" ? "fast" : "visual";
-                    AppConfig.SetSpeedMode(next);
-                    ReloadData();
-                    Invalidate();
-                    return;
-                }
-                if (_rcThreshCard.Contains(pt))
-                {
-                    int idx = Array.IndexOf(GlobalPresets, _cfg.ThresholdTokens);
-                    int nextVal = GlobalPresets[(idx + 1) % GlobalPresets.Length];
-                    _cfg.ThresholdTokens = nextVal;
-                    AppConfig.Save(_cfg);
-                    ReloadData();
-                    Invalidate();
-                    return;
-                }
-                if (_rcAutoStartCard.Contains(pt))
-                {
-                    _cb.ToggleAutoStart();
-                    Invalidate();
-                    return;
-                }
-
-                // Footer buttons: Test | Config | Log | Update | Exit
-                if (_rcFooter[0].Contains(pt)) { SafeClose(); _cb.ShowTestPopup(); return; }
-                if (_rcFooter[1].Contains(pt)) { SafeClose(); _cb.OpenConfig(); return; }
-                if (_rcFooter[2].Contains(pt)) { SafeClose(); _cb.OpenLog(); return; }
-                if (_rcFooter[3].Contains(pt)) { SafeClose(); _cb.CheckUpdate(); return; }
-                if (_rcFooter[4].Contains(pt)) { SafeClose(); _cb.ExitApp(); return; }
+                _pickerOpen = false;
+                Invalidate();
+                return;
             }
 
-            // Per-thread row interactions
+            if (e.Button != MouseButtons.Left) return;
+
+            if (_rcPauseBtn.Contains(pt)) { _cb.TogglePause(); Invalidate(); return; }
+            if (_rcVerBadge.Contains(pt)) { SafeClose(); _cb.CheckUpdate(); return; }
+            if (_rcThreshCard.Contains(pt)) { OpenGlobalPicker(); return; }
+            if (_rcAutoStartCard.Contains(pt)) { _cb.ToggleAutoStart(); Invalidate(); return; }
+
+            if (_rcFooter[0].Contains(pt)) { SafeClose(); _cb.ShowTestPopup(); return; }
+            if (_rcFooter[1].Contains(pt)) { SafeClose(); _cb.OpenConfig(); return; }
+            if (_rcFooter[2].Contains(pt)) { SafeClose(); _cb.OpenLog(); return; }
+            if (_rcFooter[3].Contains(pt)) { SafeClose(); _cb.CheckUpdate(); return; }
+            if (_rcFooter[4].Contains(pt)) { SafeClose(); _cb.ExitApp(); return; }
+
             if (_rcListArea.Contains(pt))
             {
                 foreach (var rh in _rowHits)
                 {
-                    if (rh.SwitchRect.Contains(pt) && e.Button == MouseButtons.Left)
+                    if (rh.SwitchRect.Contains(pt))
                     {
                         int ov;
                         bool hasOv = _cfg.TryGetOverride(rh.Snap.Cid, rh.Snap.Title, out ov);
@@ -330,29 +488,7 @@ namespace AntigravityAutoCompact
                     }
                     if (rh.PillRect.Contains(pt))
                     {
-                        if (e.Button == MouseButtons.Right)
-                        {
-                            AppConfig.SetThreadOverride(rh.Snap.Cid, null);
-                        }
-                        else if (e.Button == MouseButtons.Left)
-                        {
-                            int ov;
-                            bool hasOv = _cfg.TryGetOverride(rh.Snap.Cid, rh.Snap.Title, out ov);
-                            if (!hasOv || ov <= 0)
-                            {
-                                AppConfig.SetThreadOverride(rh.Snap.Cid, ThreadPresets[0]);
-                            }
-                            else
-                            {
-                                int idx = Array.IndexOf(ThreadPresets, ov);
-                                if (idx < 0 || idx == ThreadPresets.Length - 1)
-                                    AppConfig.SetThreadOverride(rh.Snap.Cid, null); // back to default
-                                else
-                                    AppConfig.SetThreadOverride(rh.Snap.Cid, ThreadPresets[idx + 1]);
-                            }
-                        }
-                        ReloadData();
-                        Invalidate();
+                        OpenThreadPicker(rh.Snap, rh.PillRect);
                         return;
                     }
                 }
@@ -372,13 +508,13 @@ namespace AntigravityAutoCompact
             return path;
         }
 
-        private void DrawQuickCard(Graphics g, RectangleF rc, string title, string value, Color accent, bool active)
+        private void DrawQuickCard(Graphics g, RectangleF rc, string title, string value, Color accent, bool active, bool showChevron)
         {
-            bool hov = rc.Contains(_mousePos);
+            bool hov = !_pickerOpen && rc.Contains(_mousePos);
             Color bg = hov ? Color.FromArgb(44, 46, 66)
                      : active ? Color.FromArgb(34, 36, 52)
                      : Color.FromArgb(29, 30, 44);
-            Color border = hov ? Color.FromArgb(110, accent)
+            Color border = hov ? Color.FromArgb(120, accent)
                          : active ? Color.FromArgb(75, accent)
                          : Color.FromArgb(52, 55, 76);
 
@@ -390,15 +526,16 @@ namespace AntigravityAutoCompact
                 g.DrawPath(pen, p);
             }
 
-            float px = 10f * _scale;
-            using (var fLbl = new Font(_fontName, 7.6f))
-            using (var fVal = new Font(_fontName, 8.8f, FontStyle.Bold))
+            float px = 12f * _scale;
+            using (var fLbl = new Font(_fontName, 7.8f))
+            using (var fVal = new Font(_fontName, 9.2f, FontStyle.Bold))
             using (var bLbl = new SolidBrush(Color.FromArgb(147, 153, 178)))
             using (var bVal = new SolidBrush(active ? accent : Color.FromArgb(205, 214, 244)))
             using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                g.DrawString(title, fLbl, bLbl, new RectangleF(rc.X + px, rc.Y + 7f * _scale, rc.Width - 2f * px, 15f * _scale), sf);
-                g.DrawString(value, fVal, bVal, new RectangleF(rc.X + px, rc.Y + 23f * _scale, rc.Width - 2f * px, 18f * _scale), sf);
+                g.DrawString(title, fLbl, bLbl, new RectangleF(rc.X + px, rc.Y + 6f * _scale, rc.Width - 2f * px, 15f * _scale), sf);
+                string disp = showChevron ? (value + "  ▾") : value;
+                g.DrawString(disp, fVal, bVal, new RectangleF(rc.X + px, rc.Y + 23f * _scale, rc.Width - 2f * px, 19f * _scale), sf);
             }
         }
 
@@ -427,7 +564,7 @@ namespace AntigravityAutoCompact
             using (var topPen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
                 g.DrawLine(topPen, 0, 0.5f, Width, 0.5f);
 
-            // 2. Header: status dot + title + version/update pill + pause pill
+            // 2. Header
             float dotSz = 9f * s;
             using (var halo = new SolidBrush(Color.FromArgb(55, statusAccent)))
                 g.FillEllipse(halo, pad - 3f * s, 21f * s, dotSz + 6f * s, dotSz + 6f * s);
@@ -438,12 +575,11 @@ namespace AntigravityAutoCompact
             using (var bTitle = new SolidBrush(Color.FromArgb(236, 239, 244)))
                 g.DrawString("Auto-Compact", fTitle, bTitle, pad + 16f * s, 17f * s);
 
-            // Version / Update available badge
             string updVer = _cb.GetAvailableUpdateVer();
             bool hasUpd = !string.IsNullOrEmpty(updVer);
             string verTxt = hasUpd ? ("✨ v" + updVer) : ("v" + AppConfig.AppVersion);
             Color verColor = hasUpd ? Color.FromArgb(166, 227, 161) : Color.FromArgb(147, 153, 178);
-            bool hovVer = _rcVerBadge.Contains(_mousePos);
+            bool hovVer = !_pickerOpen && _rcVerBadge.Contains(_mousePos);
             using (var fVer = new Font(_fontName, 7.6f, FontStyle.Bold))
             {
                 float vw = Math.Max(46f * s, g.MeasureString(verTxt, fVer).Width + 14f * s);
@@ -460,7 +596,6 @@ namespace AntigravityAutoCompact
                 }
             }
 
-            // Subtitle stats
             string subStr = paused
                 ? T("已暂停监控 · 已压缩 " + _cb.GetCompactedCount() + " 次",
                     "已暫停監控 · 已壓縮 " + _cb.GetCompactedCount() + " 次",
@@ -472,8 +607,7 @@ namespace AntigravityAutoCompact
             using (var bSub = new SolidBrush(Color.FromArgb(147, 153, 178)))
                 g.DrawString(subStr, fSub, bSub, pad, 44f * s);
 
-            // Pause / Resume pill button
-            bool hovPause = _rcPauseBtn.Contains(_mousePos);
+            bool hovPause = !_pickerOpen && _rcPauseBtn.Contains(_mousePos);
             Color pBg = paused
                 ? (hovPause ? Color.FromArgb(182, 236, 178) : Color.FromArgb(166, 227, 161))
                 : (hovPause ? Color.FromArgb(54, 57, 80) : Color.FromArgb(40, 42, 60));
@@ -491,32 +625,26 @@ namespace AntigravityAutoCompact
                 g.DrawString(pTxt, pf, ptb, _rcPauseBtn, sf);
             }
 
-            // 3. Quick control cards
-            bool isFast = _cfg.SpeedMode != "visual";
-            DrawQuickCard(g, _rcModeCard,
-                T("执行模式", "執行模式", "Speed Mode"),
-                isFast ? T("⚡ 极速无感", "⚡ 極速無感", "⚡ Fast") : T("👁 可见确认", "👁 可見確認", "👁 Visual"),
-                isFast ? blueAccent : mauveAccent, true);
-
+            // 3. Two-card quick control row
             DrawQuickCard(g, _rcThreshCard,
-                T("默认阈值 (点切换)", "預設閾值 (點切換)", "Global Limit"),
+                T("全局默认阈值", "全域預設閾值", "Default Threshold"),
                 (_cfg.ThresholdTokens / 1000) + "K tokens",
-                blueAccent, true);
+                blueAccent, true, true);
 
             bool autoStart = _cb.IsAutoStart();
             DrawQuickCard(g, _rcAutoStartCard,
-                T("开机自启", "開機自啟", "Auto-Start"),
-                autoStart ? T("● 已开启", "● 已開啟", "● On") : T("○ 未开启", "○ 未開啟", "○ Off"),
-                Color.FromArgb(166, 227, 161), autoStart);
+                T("开机自启", "開機自啟", "Start with Windows"),
+                autoStart ? T("● 已开启", "● 已開啟", "● Enabled") : T("○ 未开启", "○ 未開啟", "○ Off"),
+                Color.FromArgb(166, 227, 161), autoStart, false);
 
-            // 4. Section header for Per-Thread controls
+            // 4. Section header
             using (var fSec = new Font(_fontName, 8.2f, FontStyle.Bold))
             using (var bSec = new SolidBrush(Color.FromArgb(166, 173, 200)))
                 g.DrawString(
-                    T("活跃对话独立控制（点数值调阈值 · 开关禁用）", "活躍對話獨立控制（點數值調閾值 · 開關停用）", "Active Threads (Click limit · Toggle switch)"),
+                    T("活跃对话（按项目分组 · 下拉选阈值 · 开关禁用）", "活躍對話（按專案分組 · 下拉選閾值 · 開關停用）", "Active Threads (By Project · Pick Limit · Toggle)"),
                     fSec, bSec, pad, 131f * s);
 
-            // 5. Scrollable thread list
+            // 5. Scrollable grouped thread list
             _rowHits.Clear();
             using (var listBg = RoundedRect(_rcListArea, 10f * s))
             using (var lb = new SolidBrush(Color.FromArgb(24, 25, 38)))
@@ -529,7 +657,7 @@ namespace AntigravityAutoCompact
             GraphicsState clipState = g.Save();
             g.SetClip(_rcListArea);
 
-            if (_threads.Count == 0)
+            if (_entries.Count == 0)
             {
                 using (var fEmpty = new Font(_fontName, 8.8f))
                 using (var bEmpty = new SolidBrush(Color.FromArgb(127, 132, 156)))
@@ -538,16 +666,33 @@ namespace AntigravityAutoCompact
             }
             else
             {
-                float rowH = 48f * s;
-                float rowPad = 6f * s;
-                for (int i = 0; i < _threads.Count; i++)
+                for (int i = 0; i < _entries.Count; i++)
                 {
-                    float y = _rcListArea.Y + i * rowH - _scrollOffset;
-                    if (y + rowH < _rcListArea.Y || y > _rcListArea.Bottom) continue;
+                    var ent = _entries[i];
+                    float y = _rcListArea.Y + ent.Y - _scrollOffset;
+                    if (y + ent.Height < _rcListArea.Y || y > _rcListArea.Bottom) continue;
 
-                    var snap = _threads[i];
-                    var rowRc = new RectangleF(_rcListArea.X + 4f * s, y + 3f * s, _rcListArea.Width - 8f * s, rowH - 6f * s);
-                    bool rowHov = rowRc.Contains(_mousePos);
+                    if (ent.IsHeader)
+                    {
+                        float hx = _rcListArea.X + 10f * s;
+                        using (var fGrp = new Font(_fontName, 7.9f, FontStyle.Bold))
+                        using (var bGrp = new SolidBrush(Color.FromArgb(137, 180, 250)))
+                        using (var bCnt = new SolidBrush(Color.FromArgb(115, 120, 145)))
+                        using (var sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                        {
+                            string gLabel = ent.GroupName;
+                            SizeF sz = g.MeasureString(gLabel, fGrp);
+                            g.DrawString(gLabel, fGrp, bGrp, new RectangleF(hx, y, Math.Min(sz.Width + 6f, _rcListArea.Width - 60f * s), ent.Height), sf);
+                            g.DrawString("· " + ent.GroupCount, fGrp, bCnt, new RectangleF(hx + Math.Min(sz.Width + 4f, _rcListArea.Width - 56f * s), y, 40f * s, ent.Height), sf);
+                            using (var sep = new Pen(Color.FromArgb(32, 137, 180, 250), 1f))
+                                g.DrawLine(sep, hx + Math.Min(sz.Width + 34f * s, _rcListArea.Width - 20f * s), y + ent.Height / 2f, _rcListArea.Right - 10f * s, y + ent.Height / 2f);
+                        }
+                        continue;
+                    }
+
+                    var snap = ent.Snap;
+                    var rowRc = new RectangleF(_rcListArea.X + 5f * s, y + 2f * s, _rcListArea.Width - 10f * s, ent.Height - 4f * s);
+                    bool rowHov = !_pickerOpen && rowRc.Contains(_mousePos);
 
                     int ovVal;
                     bool hasOv = _cfg.TryGetOverride(snap.Cid, snap.Title, out ovVal);
@@ -561,38 +706,32 @@ namespace AntigravityAutoCompact
                             g.FillPath(rb, rp);
                     }
 
-                    // Switch on far right (32x17 pill)
                     float swW = 32f * s, swH = 17f * s;
                     var swRc = new RectangleF(rowRc.Right - swW - 8f * s, rowRc.Y + (rowRc.Height - swH) / 2f, swW, swH);
 
-                    // Threshold pill to left of switch
-                    float pillW = 52f * s, pillH = 22f * s;
+                    float pillW = 60f * s, pillH = 22f * s;
                     var pillRc = new RectangleF(swRc.X - pillW - 8f * s, rowRc.Y + (rowRc.Height - pillH) / 2f, pillW, pillH);
 
-                    // Token count to left of pill
                     float ctxW = 42f * s;
-                    var ctxRc = new RectangleF(pillRc.X - ctxW - 4f * s, rowRc.Y + 6f * s, ctxW, 20f * s);
+                    var ctxRc = new RectangleF(pillRc.X - ctxW - 4f * s, rowRc.Y + 5f * s, ctxW, 20f * s);
 
-                    // Title + ID on left
-                    float leftX = rowRc.X + rowPad + 2f * s;
+                    float leftX = rowRc.X + 8f * s;
                     float titleW = Math.Max(40f * s, ctxRc.X - leftX - 4f * s);
-                    string titleDisp = snap.Title;
 
-                    using (var fT = new Font(_fontName, 8.8f, FontStyle.Bold))
+                    using (var fT = new Font(_fontName, 8.7f, FontStyle.Bold))
                     using (var bT = new SolidBrush(disabled ? Color.FromArgb(115, 120, 142) : Color.FromArgb(224, 230, 248)))
                     using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                        g.DrawString(titleDisp, fT, bT, new RectangleF(leftX, rowRc.Y + 5f * s, titleW, 18f * s), sf);
+                        g.DrawString(snap.Title, fT, bT, new RectangleF(leftX, rowRc.Y + 4f * s, titleW, 18f * s), sf);
 
-                    // Mini progress bar + short ID underneath
                     float barX = leftX;
-                    float barY = rowRc.Y + 28f * s;
+                    float barY = rowRc.Y + 27f * s;
                     float barW = Math.Max(30f * s, titleW - 4f * s);
                     float barH = Math.Max(3.5f, 3.8f * s);
                     double ratio = Math.Min(1.0, (double)snap.CtxTokens / Math.Max(10000, effThresh));
                     Color barCol = disabled ? Color.FromArgb(88, 91, 112)
-                                 : ratio >= 0.95 ? Color.FromArgb(243, 139, 168) // Coral red
-                                 : ratio >= 0.75 ? Color.FromArgb(249, 226, 175) // Amber
-                                 : Color.FromArgb(166, 227, 161); // Green
+                                 : ratio >= 0.95 ? Color.FromArgb(243, 139, 168)
+                                 : ratio >= 0.75 ? Color.FromArgb(249, 226, 175)
+                                 : Color.FromArgb(166, 227, 161);
 
                     using (var tp = RoundedRect(new RectangleF(barX, barY, barW, barH), barH / 2f))
                     using (var tb = new SolidBrush(Color.FromArgb(44, 46, 66)))
@@ -605,24 +744,22 @@ namespace AntigravityAutoCompact
                             g.FillPath(fb, fp);
                     }
 
-                    // Token count text
-                    using (var fCtx = new Font(_fontName, 8.4f, FontStyle.Bold))
+                    using (var fCtx = new Font(_fontName, 8.3f, FontStyle.Bold))
                     using (var bCtx = new SolidBrush(barCol))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                         g.DrawString((snap.CtxTokens / 1000) + "K", fCtx, bCtx, ctxRc, sf);
 
-                    // Threshold pill
-                    bool hovPill = pillRc.Contains(_mousePos);
+                    bool hovPill = !_pickerOpen && pillRc.Contains(_mousePos);
                     string pillTxt = disabled ? T("禁用", "停用", "Off")
-                                   : hasOv ? (ovVal / 1000) + "K"
-                                   : T("默认", "預設", "Def");
+                                   : hasOv ? (ovVal / 1000) + "K ▾"
+                                   : T("默认 ▾", "預設 ▾", "Def ▾");
                     Color pillCol = disabled ? Color.FromArgb(127, 132, 156)
                                   : hasOv ? mauveAccent
                                   : blueAccent;
                     using (var pp = RoundedRect(pillRc, 6f * s))
                     using (var pb = new SolidBrush(Color.FromArgb(hovPill ? 55 : 28, pillCol)))
                     using (var ppen = new Pen(Color.FromArgb(hovPill ? 160 : 85, pillCol), 1f))
-                    using (var pf = new Font(_fontName, 7.8f, hasOv ? FontStyle.Bold : FontStyle.Regular))
+                    using (var pf = new Font(_fontName, 7.7f, hasOv ? FontStyle.Bold : FontStyle.Regular))
                     using (var pt = new SolidBrush(pillCol))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                     {
@@ -631,8 +768,7 @@ namespace AntigravityAutoCompact
                         g.DrawString(pillTxt, pf, pt, pillRc, sf);
                     }
 
-                    // Toggle switch
-                    bool hovSw = swRc.Contains(_mousePos);
+                    bool hovSw = !_pickerOpen && swRc.Contains(_mousePos);
                     Color swBg = disabled
                         ? (hovSw ? Color.FromArgb(78, 81, 102) : Color.FromArgb(60, 62, 82))
                         : (hovSw ? Color.FromArgb(182, 236, 178) : Color.FromArgb(166, 227, 161));
@@ -649,7 +785,6 @@ namespace AntigravityAutoCompact
                     _rowHits.Add(new RowHit { Snap = snap, RowRect = rowRc, PillRect = pillRc, SwitchRect = swRc });
                 }
 
-                // Subtle scrollbar thumb if scrollable
                 if (_maxScroll > 0)
                 {
                     float trackH = _rcListArea.Height - 12f * s;
@@ -675,7 +810,7 @@ namespace AntigravityAutoCompact
             };
             for (int i = 0; i < 5; i++)
             {
-                bool hov = _rcFooter[i].Contains(_mousePos);
+                bool hov = !_pickerOpen && _rcFooter[i].Contains(_mousePos);
                 bool isExit = (i == 4);
                 bool isUpdHit = (i == 3 && hasUpd);
                 Color fg = isExit ? (hov ? Color.FromArgb(243, 139, 168) : Color.FromArgb(205, 150, 165))
@@ -694,6 +829,48 @@ namespace AntigravityAutoCompact
                     g.FillPath(fb, fp);
                     g.DrawPath(fpen, fp);
                     g.DrawString(fLabels[i], ff, ft, _rcFooter[i], sf);
+                }
+            }
+
+            // 7. Inline overlay dropdown picker (painted on top, never deactivates form)
+            if (_pickerOpen)
+            {
+                // Soft shadow behind dropdown
+                var shRc = new RectangleF(_pickerRect.X + 2f * s, _pickerRect.Y + 4f * s, _pickerRect.Width, _pickerRect.Height);
+                using (var sp = RoundedRect(shRc, 9f * s))
+                using (var sb = new SolidBrush(Color.FromArgb(115, 0, 0, 0)))
+                    g.FillPath(sb, sp);
+
+                using (var pp = RoundedRect(_pickerRect, 9f * s))
+                using (var pb = new SolidBrush(Color.FromArgb(36, 38, 56)))
+                using (var ppen = new Pen(Color.FromArgb(95, 137, 180, 250), 1f))
+                {
+                    g.FillPath(pb, pp);
+                    g.DrawPath(ppen, pp);
+                }
+
+                using (var fOpt = new Font(_fontName, 8.4f, FontStyle.Regular))
+                using (var fOptBold = new Font(_fontName, 8.4f, FontStyle.Bold))
+                using (var sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                {
+                    for (int i = 0; i < _pickerOptions.Count; i++)
+                    {
+                        var opt = _pickerOptions[i];
+                        var irc = _pickerItemRects[i];
+                        bool hov = irc.Contains(_mousePos);
+                        if (hov || opt.Selected)
+                        {
+                            using (var ip = RoundedRect(irc, 6f * s))
+                            using (var ib = new SolidBrush(hov ? Color.FromArgb(56, 60, 86) : Color.FromArgb(44, 48, 70)))
+                                g.FillPath(ib, ip);
+                        }
+                        Color fg = opt.Selected ? blueAccent : Color.FromArgb(220, 226, 244);
+                        using (var tb = new SolidBrush(fg))
+                        {
+                            string txt = (opt.Selected ? "✓  " : "    ") + opt.Label;
+                            g.DrawString(txt, opt.Selected ? fOptBold : fOpt, tb, new RectangleF(irc.X + 6f * s, irc.Y, irc.Width - 10f * s, irc.Height), sf);
+                        }
+                    }
                 }
             }
         }
