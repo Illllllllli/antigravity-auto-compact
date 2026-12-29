@@ -17,7 +17,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Antigravity Auto-Compact")]
 [assembly: AssemblyCompany("Illli")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Illli")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
 
 namespace AntigravityAutoCompact
 {
@@ -115,10 +115,11 @@ namespace AntigravityAutoCompact
             return new Version(maj, min, pat);
         }
 
-        private static bool TryFetchLatestRelease(out string latestVer, out string releaseUrl, out string errMsg)
+        private static bool TryFetchLatestRelease(out string latestVer, out string releaseUrl, out string exeDownloadUrl, out string errMsg)
         {
             latestVer = null;
             releaseUrl = AppConfig.RepoReleasesUrl;
+            exeDownloadUrl = null;
             errMsg = null;
             try
             {
@@ -126,21 +127,41 @@ namespace AntigravityAutoCompact
                 var req = (HttpWebRequest)WebRequest.Create(AppConfig.RepoLatestApi);
                 req.UserAgent = "AntigravityAutoCompact/" + AppConfig.AppVersion;
                 req.Accept = "application/vnd.github+json";
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
+                req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var sr = new StreamReader(resp.GetResponseStream()))
                 {
                     string json = sr.ReadToEnd();
-                    var ser = new JavaScriptSerializer();
+                    var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
                     var dict = ser.Deserialize<Dictionary<string, object>>(json);
                     if (dict != null)
                     {
-                        object tagObj, urlObj;
+                        object tagObj, urlObj, assetsObj;
                         if (dict.TryGetValue("tag_name", out tagObj) && tagObj != null)
                             latestVer = tagObj.ToString().Trim().TrimStart('v', 'V');
                         if (dict.TryGetValue("html_url", out urlObj) && urlObj != null && !string.IsNullOrEmpty(urlObj.ToString()))
                             releaseUrl = urlObj.ToString();
+                        if (dict.TryGetValue("assets", out assetsObj) && assetsObj != null)
+                        {
+                            var arr = assetsObj as object[];
+                            if (arr != null)
+                            {
+                                foreach (object a in arr)
+                                {
+                                    var ad = a as Dictionary<string, object>;
+                                    if (ad == null) continue;
+                                    object nObj, dlObj;
+                                    if (ad.TryGetValue("name", out nObj) && nObj != null &&
+                                        nObj.ToString().Equals("AntigravityAutoCompact.exe", StringComparison.OrdinalIgnoreCase) &&
+                                        ad.TryGetValue("browser_download_url", out dlObj) && dlObj != null)
+                                    {
+                                        exeDownloadUrl = dlObj.ToString();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 return !string.IsNullOrEmpty(latestVer);
@@ -150,6 +171,89 @@ namespace AntigravityAutoCompact
                 errMsg = ex.Message;
                 return false;
             }
+        }
+
+        private static bool DownloadUpdateExe(string downloadUrl, string destPath, out string errMsg)
+        {
+            errMsg = null;
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls;
+                var req = (HttpWebRequest)WebRequest.Create(downloadUrl);
+                req.UserAgent = "AntigravityAutoCompact/" + AppConfig.AppVersion;
+                req.AllowAutoRedirect = true;
+                req.Timeout = 20000;
+                req.ReadWriteTimeout = 30000;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var stream = resp.GetResponseStream())
+                using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] buf = new byte[16384];
+                    int read;
+                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                        fs.Write(buf, 0, read);
+                }
+
+                // Verify PE header ("MZ") and minimum size (> 20 KB) before replacing
+                var fi = new FileInfo(destPath);
+                if (!fi.Exists || fi.Length < 20480)
+                {
+                    try { File.Delete(destPath); } catch { }
+                    errMsg = "Downloaded file too small";
+                    return false;
+                }
+                using (var fs = new FileStream(destPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    int b0 = fs.ReadByte();
+                    int b1 = fs.ReadByte();
+                    if (b0 != 'M' || b1 != 'Z')
+                    {
+                        fs.Close();
+                        try { File.Delete(destPath); } catch { }
+                        errMsg = "Invalid executable signature";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+                errMsg = ex.Message;
+                return false;
+            }
+        }
+
+        private static void LaunchSelfReplaceAndExit(string currentExe, string newExe, WatcherService watcher, NotifyIcon tray)
+        {
+            string batPath = Path.Combine(Path.GetTempPath(), "agy_compact_selfupdate.cmd");
+            string script =
+                "@echo off\r\n" +
+                "setlocal\r\n" +
+                "for /L %%i in (1,1,30) do (\r\n" +
+                "  move /y \"" + newExe + "\" \"" + currentExe + "\" >nul 2>&1\r\n" +
+                "  if not exist \"" + newExe + "\" goto :relaunch\r\n" +
+                "  ping -n 2 127.0.0.1 >nul\r\n" +
+                ")\r\n" +
+                ":relaunch\r\n" +
+                "start \"\" \"" + currentExe + "\"\r\n" +
+                "del \"%~f0\" >nul 2>&1\r\n";
+            File.WriteAllText(batPath, script, System.Text.Encoding.Default);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/c \"" + batPath + "\"",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                CreateNoWindow = true,
+                UseShellExecute = false
+            };
+            Process.Start(psi);
+
+            watcher.Stop();
+            tray.Visible = false;
+            tray.Dispose();
+            Application.Exit();
         }
 
         [STAThread]
@@ -347,13 +451,62 @@ namespace AntigravityAutoCompact
                 };
 
                 string foundUpdateUrl = null;
+                string foundUpdateExeUrl = null;
                 string foundUpdateVer = null;
+
+                Action<string, string, string> startAutoUpdate = (ver, exeUrl, relUrl) =>
+                {
+                    if (string.IsNullOrEmpty(exeUrl))
+                    {
+                        try { Process.Start(relUrl); } catch { }
+                        return;
+                    }
+                    itemUpdate.Enabled = false;
+                    itemUpdate.Text = string.Format(tr["downloading_update"], ver);
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        string curExe = Application.ExecutablePath;
+                        string newExe = curExe + ".new";
+                        string dlErr;
+                        bool dlOk = DownloadUpdateExe(exeUrl, newExe, out dlErr);
+                        try
+                        {
+                            uiHost.BeginInvoke((Action)(() =>
+                            {
+                                if (dlOk)
+                                {
+                                    Logger.Log(string.Format("Self-updating from v{0} to v{1}", AppConfig.AppVersion, ver));
+                                    LaunchSelfReplaceAndExit(curExe, newExe, watcher, tray);
+                                }
+                                else
+                                {
+                                    itemUpdate.Enabled = true;
+                                    itemUpdate.Text = string.Format(tr["update_available_menu"], ver);
+                                    var fallback = MessageBox.Show(
+                                        string.Format(tr["update_dl_err_msg"], dlErr ?? "unknown"),
+                                        string.Format(tr["update_available_title"], ver),
+                                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                                    if (fallback == DialogResult.Yes)
+                                    {
+                                        try { Process.Start(relUrl); } catch { }
+                                    }
+                                }
+                            }));
+                        }
+                        catch { }
+                    });
+                };
 
                 Action<bool> runUpdateCheck = (silent) =>
                 {
-                    if (!silent && !string.IsNullOrEmpty(foundUpdateUrl))
+                    if (!silent && !string.IsNullOrEmpty(foundUpdateVer))
                     {
-                        try { Process.Start(foundUpdateUrl); } catch { }
+                        var r = MessageBox.Show(
+                            string.Format(tr["update_available_msg"], AppConfig.AppVersion, foundUpdateVer),
+                            string.Format(tr["update_available_title"], foundUpdateVer),
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                        if (r == DialogResult.Yes)
+                            startAutoUpdate(foundUpdateVer, foundUpdateExeUrl, foundUpdateUrl);
                         return;
                     }
                     if (!silent)
@@ -363,8 +516,8 @@ namespace AntigravityAutoCompact
                     }
                     ThreadPool.QueueUserWorkItem(_ =>
                     {
-                        string latestVer, relUrl, err;
-                        bool ok = TryFetchLatestRelease(out latestVer, out relUrl, out err);
+                        string latestVer, relUrl, exeUrl, err;
+                        bool ok = TryFetchLatestRelease(out latestVer, out relUrl, out exeUrl, out err);
                         try
                         {
                             uiHost.BeginInvoke((Action)(() =>
@@ -385,6 +538,7 @@ namespace AntigravityAutoCompact
                                 {
                                     foundUpdateVer = latestVer;
                                     foundUpdateUrl = relUrl;
+                                    foundUpdateExeUrl = exeUrl;
                                     itemUpdate.Text = string.Format(tr["update_available_menu"], latestVer);
                                     if (silent)
                                     {
@@ -400,9 +554,7 @@ namespace AntigravityAutoCompact
                                             string.Format(tr["update_available_title"], latestVer),
                                             MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                                         if (r == DialogResult.Yes)
-                                        {
-                                            try { Process.Start(relUrl); } catch { }
-                                        }
+                                            startAutoUpdate(latestVer, exeUrl, relUrl);
                                     }
                                 }
                                 else

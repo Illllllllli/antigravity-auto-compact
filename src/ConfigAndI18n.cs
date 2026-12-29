@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.1.0";
+        public const string AppVersion = "2.2.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -283,12 +283,14 @@ namespace AntigravityAutoCompact
                     { "autostart_off", "○  开机自启（未开启）" },
                     { "check_update", "🔄  检查更新 (v{0})" },
                     { "checking_update", "🔄  正在检查更新..." },
-                    { "update_available_menu", "✨  发现新版本 v{0}（点此前往下载）" },
+                    { "downloading_update", "⬇  正在下载更新 v{0}..." },
+                    { "update_available_menu", "✨  发现新版本 v{0}（点此一键更新）" },
                     { "update_available_title", "发现新版本 v{0}" },
-                    { "update_available_msg", "当前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即打开 GitHub Release 页面下载新版？" },
+                    { "update_available_msg", "当前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即自动下载并重启更新？（配置文件会完整保留）" },
                     { "update_latest_msg", "当前已是最新版本 (v{0})。" },
                     { "update_err_msg", "检查更新失败，请检查网络连接。\r\n({0})" },
-                    { "update_balloon", "发现新版本 v{0}，右键托盘图标点击即可前往下载。" },
+                    { "update_dl_err_msg", "自动下载更新失败：{0}\r\n\r\n是否改为打开浏览器手动下载？" },
+                    { "update_balloon", "发现新版本 v{0}，右键托盘图标点击即可一键自动更新。" },
                     { "exit", "✕  退出" },
                     { "status_run", "监控中 · 最高 {0}K · 已压缩 {1} 次 ({2})" },
                     { "status_pause", "已暂停 · 已压缩 {0} 次" },
@@ -335,12 +337,14 @@ namespace AntigravityAutoCompact
                     { "autostart_off", "○  開機自動啟動（未開啟）" },
                     { "check_update", "🔄  檢查更新 (v{0})" },
                     { "checking_update", "🔄  正在檢查更新..." },
-                    { "update_available_menu", "✨  發現新版本 v{0}（點此前往下載）" },
+                    { "downloading_update", "⬇  正在下載更新 v{0}..." },
+                    { "update_available_menu", "✨  發現新版本 v{0}（點此一鍵更新）" },
                     { "update_available_title", "發現新版本 v{0}" },
-                    { "update_available_msg", "目前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即開啟 GitHub Release 頁面下載新版？" },
+                    { "update_available_msg", "目前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即自動下載並重啟更新？（設定檔會完整保留）" },
                     { "update_latest_msg", "目前已是最新版本 (v{0})。" },
                     { "update_err_msg", "檢查更新失敗，請檢查網路連線。\r\n({0})" },
-                    { "update_balloon", "發現新版本 v{0}，右鍵托盤圖示點擊即可前往下載。" },
+                    { "update_dl_err_msg", "自動下載更新失敗：{0}\r\n\r\n是否改為開啟瀏覽器手動下載？" },
+                    { "update_balloon", "發現新版本 v{0}，右鍵托盤圖示點擊即可一鍵自動更新。" },
                     { "exit", "✕  結束" },
                     { "status_run", "監控中 · 最高 {0}K · 已壓縮 {1} 次 ({2})" },
                     { "status_pause", "已暫停 · 已壓縮 {0} 次" },
@@ -385,12 +389,14 @@ namespace AntigravityAutoCompact
                 { "autostart_off", "○  Start with Windows (Off)" },
                 { "check_update", "🔄  Check for Updates (v{0})" },
                 { "checking_update", "🔄  Checking for updates..." },
-                { "update_available_menu", "✨  Update Available: v{0} (Download)" },
+                { "downloading_update", "⬇  Downloading update v{0}..." },
+                { "update_available_menu", "✨  Update Available: v{0} (Click to Update)" },
                 { "update_available_title", "Update Available: v{0}" },
-                { "update_available_msg", "Current version: v{0}\r\nLatest version: v{1}\r\n\r\nOpen the GitHub Release page to download now?" },
+                { "update_available_msg", "Current version: v{0}\r\nLatest version: v{1}\r\n\r\nDownload and restart to update automatically? (Your config.json will be preserved.)" },
                 { "update_latest_msg", "You are already on the latest version (v{0})." },
                 { "update_err_msg", "Failed to check for updates. Please check your network.\r\n({0})" },
-                { "update_balloon", "New version v{0} is available! Right-click the tray icon to download." },
+                { "update_dl_err_msg", "Auto-download failed: {0}\r\n\r\nOpen the release page in your browser instead?" },
+                { "update_balloon", "New version v{0} is available! Right-click the tray icon to auto-update." },
                 { "exit", "✕  Exit" },
                 { "status_run", "Watching · Peak {0}K · Compacted {1} ({2})" },
                 { "status_pause", "Paused · Compacted {0}" },
