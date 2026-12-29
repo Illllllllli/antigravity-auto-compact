@@ -151,6 +151,7 @@ namespace AntigravityAutoCompact
         private static readonly Regex CidUrlRegex = new Regex(@"/c/([0-9a-fA-F\-]{36})(?:[?#]|$)", RegexOptions.Compiled);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately|^发送$|^傳送$|^Send$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex QueuedBannerRegex = new Regex(@"排队消息|排隊訊息|Queued", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlashSplitRegex = new Regex(@"^(/\S+)\s+(.+)$", RegexOptions.Compiled);
 
         private static Process FindAntigravityProcess()
@@ -382,6 +383,8 @@ namespace AntigravityAutoCompact
         private static AutomationElement FindForceSendButton(AutomationElement root, Rect inputRect, out Rect btnRect)
         {
             btnRect = Rect.Empty;
+            AutomationElement best = null;
+            Rect bestRect = Rect.Empty;
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
             var cr = new CacheRequest();
             cr.Add(AutomationElement.NameProperty);
@@ -398,16 +401,79 @@ namespace AntigravityAutoCompact
                         if (!ForceBtnRegex.IsMatch(bn)) continue;
                         Rect r = b.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        // Queued-message bar always sits directly ABOVE the chat input box
-                        if (r.Y < inputRect.Y - 260 || r.Y >= inputRect.Y + 10) continue;
-                        if (r.X < inputRect.X - 80 || r.X > inputRect.Right + 80) continue;
-                        btnRect = r;
-                        return b;
+                        // Queued-message bar sits above the chat input box (up to 620px for high-DPI / banners)
+                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
+                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
+                        // Prefer the button closest to the input box (largest Y)
+                        if (best == null || r.Y > bestRect.Y)
+                        {
+                            best = b;
+                            bestRect = r;
+                        }
                     }
                 }
             }
             catch { }
-            return null;
+            btnRect = bestRect;
+            return best;
+        }
+
+        private static bool HasQueuedBanner(AutomationElement root, Rect inputRect)
+        {
+            var txtCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.TreeScope = TreeScope.Element;
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection txts = root.FindAll(TreeScope.Descendants, txtCond);
+                    foreach (AutomationElement t in txts)
+                    {
+                        string tn = t.Cached.Name ?? "";
+                        if (!QueuedBannerRegex.IsMatch(tn)) continue;
+                        Rect r = t.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
+                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string DumpNearbyButtons(AutomationElement root, Rect inputRect)
+        {
+            var list = new List<string>();
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.TreeScope = TreeScope.Element;
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                    foreach (AutomationElement b in btns)
+                    {
+                        Rect r = b.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
+                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
+                        string bn = (b.Cached.Name ?? "").Replace("|", "/").Trim();
+                        if (bn.Length == 0) bn = "(unnamed)";
+                        list.Add(bn + "@dy=" + (int)(inputRect.Y - r.Y));
+                        if (list.Count >= 8) break;
+                    }
+                }
+            }
+            catch { }
+            return string.Join(",", list.ToArray());
         }
 
         public static string RunCompactOnSta(string cidLower, string text, bool isFast, bool forceSend, bool restoreView, string transcriptPath)
@@ -625,6 +691,13 @@ namespace AntigravityAutoCompact
             bool forceClicked = false;
             if (forceSend)
             {
+                try
+                {
+                    Rect freshIr = inputEl.Current.BoundingRectangle;
+                    if (!freshIr.IsEmpty && freshIr.Width > 50) ir = freshIr;
+                }
+                catch { }
+
                 var pollSw = Stopwatch.StartNew();
                 while (pollSw.ElapsedMilliseconds < forcePollMs)
                 {
@@ -636,14 +709,30 @@ namespace AntigravityAutoCompact
                     }
                     Thread.Sleep(70);
                 }
+
+                // If no force-send button was seen, double-check whether the queued banner is actually visible
+                if (!forceClicked && HasQueuedBanner(root, ir))
+                {
+                    if (TryClickForceSendOnce(root, ir))
+                    {
+                        forceClicked = true;
+                        Thread.Sleep(220);
+                    }
+                }
             }
 
             bool inputStillHasText = IsInputNonEmpty(inputEl);
-            bool queueStillThere = forceSend && HasForceSendButton(root, ir);
+            bool queueBtnThere = forceSend && HasForceSendButton(root, ir);
+            bool queueBannerThere = forceSend && !queueBtnThere && HasQueuedBanner(root, ir);
+            bool queueStillThere = queueBtnThere || queueBannerThere;
 
             string resultTag;
             if (inputStillHasText || queueStillThere)
-                resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : "WARN:UNVERIFIED";
+            {
+                resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : (queueBannerThere ? "WARN:UNVERIFIED_QUEUE" : "WARN:UNVERIFIED");
+                if (queueStillThere)
+                    resultTag += "|qbtns=" + DumpNearbyButtons(root, ir);
+            }
             else
                 resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
 
