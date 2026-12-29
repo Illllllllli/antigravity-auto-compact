@@ -5,8 +5,10 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -15,7 +17,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Antigravity Auto-Compact")]
 [assembly: AssemblyCompany("Illli")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Illli")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
 
 namespace AntigravityAutoCompact
 {
@@ -99,6 +101,57 @@ namespace AntigravityAutoCompact
             }
         }
 
+        private static Version ParseSemver(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return new Version(0, 0, 0);
+            string s = tag.Trim().TrimStart('v', 'V');
+            int dash = s.IndexOf('-');
+            if (dash > 0) s = s.Substring(0, dash);
+            string[] parts = s.Split('.');
+            int maj = 0, min = 0, pat = 0;
+            if (parts.Length > 0) int.TryParse(parts[0], out maj);
+            if (parts.Length > 1) int.TryParse(parts[1], out min);
+            if (parts.Length > 2) int.TryParse(parts[2], out pat);
+            return new Version(maj, min, pat);
+        }
+
+        private static bool TryFetchLatestRelease(out string latestVer, out string releaseUrl, out string errMsg)
+        {
+            latestVer = null;
+            releaseUrl = AppConfig.RepoReleasesUrl;
+            errMsg = null;
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls;
+                var req = (HttpWebRequest)WebRequest.Create(AppConfig.RepoLatestApi);
+                req.UserAgent = "AntigravityAutoCompact/" + AppConfig.AppVersion;
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream()))
+                {
+                    string json = sr.ReadToEnd();
+                    var ser = new JavaScriptSerializer();
+                    var dict = ser.Deserialize<Dictionary<string, object>>(json);
+                    if (dict != null)
+                    {
+                        object tagObj, urlObj;
+                        if (dict.TryGetValue("tag_name", out tagObj) && tagObj != null)
+                            latestVer = tagObj.ToString().Trim().TrimStart('v', 'V');
+                        if (dict.TryGetValue("html_url", out urlObj) && urlObj != null && !string.IsNullOrEmpty(urlObj.ToString()))
+                            releaseUrl = urlObj.ToString();
+                    }
+                }
+                return !string.IsNullOrEmpty(latestVer);
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+                return false;
+            }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -166,20 +219,27 @@ namespace AntigravityAutoCompact
                 var itemStatus = makeItem(tr["init"], false);
                 var itemToggle = makeItem(tr["pause"], true);
                 var itemMode = makeItem(cfg.SpeedMode == "visual" ? tr["mode_visual"] : tr["mode_fast"], true);
+                var itemThreads = makeItem(tr["threads_menu"], true);
                 var itemTest = makeItem(tr["test"], true);
                 var itemConfig = makeItem(tr["config"], true);
                 var itemLog = makeItem(tr["log"], true);
                 var itemAutoStart = makeItem(IsAutoStartEnabled() ? tr["autostart_on"] : tr["autostart_off"], true);
+                var itemUpdate = makeItem(string.Format(tr["check_update"], AppConfig.AppVersion), true);
                 var itemExit = makeItem(tr["exit"], true);
+
+                // Placeholder so WinForms renders the submenu arrow
+                itemThreads.DropDownItems.Add(makeItem(tr["threads_empty"], false));
 
                 menu.Items.Add(itemStatus);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(itemToggle);
                 menu.Items.Add(itemMode);
+                menu.Items.Add(itemThreads);
                 menu.Items.Add(itemTest);
                 menu.Items.Add(itemConfig);
                 menu.Items.Add(itemLog);
                 menu.Items.Add(itemAutoStart);
+                menu.Items.Add(itemUpdate);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(itemExit);
 
@@ -220,6 +280,153 @@ namespace AntigravityAutoCompact
                     AppConfig.SetSpeedMode(next);
                     itemMode.Text = next == "visual" ? tr["mode_visual"] : tr["mode_fast"];
                 };
+
+                itemThreads.DropDownOpening += (s, e) =>
+                {
+                    itemThreads.DropDownItems.Clear();
+                    var drop = itemThreads.DropDown as ToolStripDropDownMenu;
+                    if (drop != null)
+                    {
+                        drop.Renderer = new ModernDarkRenderer();
+                        drop.ShowImageMargin = false;
+                    }
+
+                    AppConfig curCfg = AppConfig.Load();
+                    var threads = watcher.GetRecentThreads();
+                    if (threads.Count == 0)
+                    {
+                        itemThreads.DropDownItems.Add(makeItem(tr["threads_empty"], false));
+                        return;
+                    }
+
+                    int limit = Math.Min(15, threads.Count);
+                    int[] presets = new[] { 150000, 200000, 250000, 300000, 400000 };
+                    for (int i = 0; i < limit; i++)
+                    {
+                        ThreadSnapshot snap = threads[i];
+                        int ovVal;
+                        bool hasOv = curCfg.TryGetOverride(snap.Cid, snap.Title, out ovVal);
+                        string tagStr = !hasOv
+                            ? string.Format("{0}K", curCfg.ThresholdTokens / 1000)
+                            : (ovVal <= 0 ? tr["thread_disabled_tag"] : (ovVal / 1000) + "K");
+                        string shortTitle = snap.Title.Length > 20 ? snap.Title.Substring(0, 20) + "…" : snap.Title;
+                        string label = string.Format("{0} ({1}) · {2}K  [{3}]",
+                            shortTitle, snap.CidShort, snap.CtxTokens / 1000, tagStr);
+
+                        var subItem = makeItem(label, true);
+                        var subDrop = subItem.DropDown as ToolStripDropDownMenu;
+                        if (subDrop != null)
+                        {
+                            subDrop.Renderer = new ModernDarkRenderer();
+                            subDrop.ShowImageMargin = false;
+                        }
+
+                        string capCid = snap.Cid;
+                        var optDefault = makeItem((!hasOv ? "✓  " : "    ") + string.Format(tr["thread_default"], curCfg.ThresholdTokens / 1000), true);
+                        optDefault.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, null);
+                        subItem.DropDownItems.Add(optDefault);
+                        subItem.DropDownItems.Add(new ToolStripSeparator());
+
+                        foreach (int pv in presets)
+                        {
+                            int capVal = pv;
+                            bool sel = hasOv && ovVal == capVal;
+                            var optPreset = makeItem((sel ? "✓  " : "    ") + (capVal / 1000) + "K", true);
+                            optPreset.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, capVal);
+                            subItem.DropDownItems.Add(optPreset);
+                        }
+
+                        subItem.DropDownItems.Add(new ToolStripSeparator());
+                        bool disSel = hasOv && ovVal <= 0;
+                        var optDisable = makeItem((disSel ? "✓  " : "") + tr["thread_disable"], true);
+                        optDisable.Click += (s2, e2) => AppConfig.SetThreadOverride(capCid, 0);
+                        subItem.DropDownItems.Add(optDisable);
+
+                        itemThreads.DropDownItems.Add(subItem);
+                    }
+                };
+
+                string foundUpdateUrl = null;
+                string foundUpdateVer = null;
+
+                Action<bool> runUpdateCheck = (silent) =>
+                {
+                    if (!silent && !string.IsNullOrEmpty(foundUpdateUrl))
+                    {
+                        try { Process.Start(foundUpdateUrl); } catch { }
+                        return;
+                    }
+                    if (!silent)
+                    {
+                        itemUpdate.Enabled = false;
+                        itemUpdate.Text = tr["checking_update"];
+                    }
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        string latestVer, relUrl, err;
+                        bool ok = TryFetchLatestRelease(out latestVer, out relUrl, out err);
+                        try
+                        {
+                            uiHost.BeginInvoke((Action)(() =>
+                            {
+                                itemUpdate.Enabled = true;
+                                if (!ok)
+                                {
+                                    itemUpdate.Text = string.Format(tr["check_update"], AppConfig.AppVersion);
+                                    if (!silent)
+                                        MessageBox.Show(string.Format(tr["update_err_msg"], err ?? "unknown"),
+                                            "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                    return;
+                                }
+
+                                Version vCur = ParseSemver(AppConfig.AppVersion);
+                                Version vNew = ParseSemver(latestVer);
+                                if (vNew > vCur)
+                                {
+                                    foundUpdateVer = latestVer;
+                                    foundUpdateUrl = relUrl;
+                                    itemUpdate.Text = string.Format(tr["update_available_menu"], latestVer);
+                                    if (silent)
+                                    {
+                                        tray.ShowBalloonTip(6000,
+                                            string.Format(tr["update_available_title"], latestVer),
+                                            string.Format(tr["update_balloon"], latestVer),
+                                            ToolTipIcon.Info);
+                                    }
+                                    else
+                                    {
+                                        var r = MessageBox.Show(
+                                            string.Format(tr["update_available_msg"], AppConfig.AppVersion, latestVer),
+                                            string.Format(tr["update_available_title"], latestVer),
+                                            MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                                        if (r == DialogResult.Yes)
+                                        {
+                                            try { Process.Start(relUrl); } catch { }
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    itemUpdate.Text = string.Format(tr["check_update"], AppConfig.AppVersion);
+                                    if (!silent)
+                                        MessageBox.Show(
+                                            string.Format(tr["update_latest_msg"], AppConfig.AppVersion),
+                                            "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                }
+                            }));
+                        }
+                        catch { }
+                    });
+                };
+
+                itemUpdate.Click += (s, e) => runUpdateCheck(false);
+
+                // Silent background update check 5s after startup
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    Thread.Sleep(5000);
+                    runUpdateCheck(true);
+                });
 
                 itemTest.Click += (s, e) =>
                 {

@@ -9,6 +9,10 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
+        public const string AppVersion = "2.1.0";
+        public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
+        public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
+
         public string Language = "auto";
         public int ThresholdTokens = 200000;
         public int PollIntervalSec = 30;
@@ -19,6 +23,7 @@ namespace AntigravityAutoCompact
         public string SpeedMode = "fast";
         public bool ForceSendQueued = true;
         public bool RestorePreviousView = true;
+        public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         public static readonly string ConfigPath = Path.Combine(BaseDir, "config.json");
@@ -35,7 +40,8 @@ namespace AntigravityAutoCompact
             "  \"command_text\": \"/compact\",\r\n" +
             "  \"speed_mode\": \"fast\",\r\n" +
             "  \"force_send_queued\": true,\r\n" +
-            "  \"restore_previous_view\": true\r\n" +
+            "  \"restore_previous_view\": true,\r\n" +
+            "  \"thread_overrides\": {}\r\n" +
             "}\r\n";
 
         public static void EnsureExists()
@@ -71,9 +77,116 @@ namespace AntigravityAutoCompact
                 cfg.SpeedMode = (sm == "visual") ? "visual" : "fast";
                 cfg.ForceSendQueued = GetBool(dict, "force_send_queued", cfg.ForceSendQueued);
                 cfg.RestorePreviousView = GetBool(dict, "restore_previous_view", cfg.RestorePreviousView);
+
+                object ovObj;
+                if (dict.TryGetValue("thread_overrides", out ovObj) && ovObj != null)
+                {
+                    var ovDict = ovObj as Dictionary<string, object>;
+                    if (ovDict != null)
+                    {
+                        foreach (var kv in ovDict)
+                        {
+                            if (string.IsNullOrEmpty(kv.Key) || kv.Value == null) continue;
+                            int val;
+                            if (int.TryParse(kv.Value.ToString(), out val))
+                                cfg.ThreadOverrides[kv.Key.Trim()] = val <= 0 ? 0 : Math.Max(10000, val);
+                        }
+                    }
+                }
             }
             catch { }
             return cfg;
+        }
+
+        public int GetEffectiveThreshold(string cid, string title)
+        {
+            if (ThreadOverrides != null && ThreadOverrides.Count > 0)
+            {
+                int val;
+                if (!string.IsNullOrEmpty(cid))
+                {
+                    if (ThreadOverrides.TryGetValue(cid, out val)) return val;
+                    if (cid.Length >= 8)
+                    {
+                        string shortId = cid.Substring(0, 8);
+                        if (ThreadOverrides.TryGetValue(shortId, out val)) return val;
+                    }
+                }
+                if (!string.IsNullOrEmpty(title) && ThreadOverrides.TryGetValue(title.Trim(), out val))
+                    return val;
+            }
+            return ThresholdTokens;
+        }
+
+        public bool TryGetOverride(string cid, string title, out int value)
+        {
+            value = 0;
+            if (ThreadOverrides == null || ThreadOverrides.Count == 0) return false;
+            if (!string.IsNullOrEmpty(cid))
+            {
+                if (ThreadOverrides.TryGetValue(cid, out value)) return true;
+                if (cid.Length >= 8 && ThreadOverrides.TryGetValue(cid.Substring(0, 8), out value)) return true;
+            }
+            if (!string.IsNullOrEmpty(title) && ThreadOverrides.TryGetValue(title.Trim(), out value))
+                return true;
+            return false;
+        }
+
+        private static string EscapeJsonStr(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+        }
+
+        public static void Save(AppConfig cfg)
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                sb.Append("{\r\n");
+                sb.AppendFormat("  \"language\": \"{0}\",\r\n", EscapeJsonStr(cfg.Language));
+                sb.AppendFormat("  \"threshold_tokens\": {0},\r\n", cfg.ThresholdTokens);
+                sb.AppendFormat("  \"poll_interval_sec\": {0},\r\n", cfg.PollIntervalSec);
+                sb.AppendFormat("  \"min_idle_sec\": {0},\r\n", cfg.MinIdleSec);
+                sb.AppendFormat("  \"countdown_sec\": {0},\r\n", cfg.CountdownSec);
+                sb.AppendFormat("  \"cooldown_sec\": {0},\r\n", cfg.CooldownSec);
+                sb.AppendFormat("  \"command_text\": \"{0}\",\r\n", EscapeJsonStr(cfg.CommandText));
+                sb.AppendFormat("  \"speed_mode\": \"{0}\",\r\n", EscapeJsonStr(cfg.SpeedMode));
+                sb.AppendFormat("  \"force_send_queued\": {0},\r\n", cfg.ForceSendQueued ? "true" : "false");
+                sb.AppendFormat("  \"restore_previous_view\": {0},\r\n", cfg.RestorePreviousView ? "true" : "false");
+                sb.Append("  \"thread_overrides\": {");
+                if (cfg.ThreadOverrides != null && cfg.ThreadOverrides.Count > 0)
+                {
+                    sb.Append("\r\n");
+                    int idx = 0;
+                    foreach (var kv in cfg.ThreadOverrides)
+                    {
+                        idx++;
+                        sb.AppendFormat("    \"{0}\": {1}{2}\r\n",
+                            EscapeJsonStr(kv.Key), kv.Value, idx < cfg.ThreadOverrides.Count ? "," : "");
+                    }
+                    sb.Append("  }\r\n");
+                }
+                else
+                {
+                    sb.Append("}\r\n");
+                }
+                sb.Append("}\r\n");
+                File.WriteAllText(ConfigPath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static void SetThreadOverride(string cid, int? thresholdTokens)
+        {
+            EnsureExists();
+            AppConfig cfg = Load();
+            string shortId = (!string.IsNullOrEmpty(cid) && cid.Length >= 8) ? cid.Substring(0, 8).ToLowerInvariant() : cid;
+            if (!string.IsNullOrEmpty(cid)) cfg.ThreadOverrides.Remove(cid);
+            if (!string.IsNullOrEmpty(shortId)) cfg.ThreadOverrides.Remove(shortId);
+            if (thresholdTokens.HasValue && !string.IsNullOrEmpty(shortId))
+                cfg.ThreadOverrides[shortId] = thresholdTokens.Value <= 0 ? 0 : Math.Max(10000, thresholdTokens.Value);
+            Save(cfg);
         }
 
         public static void SetSpeedMode(string mode)
@@ -158,11 +271,24 @@ namespace AntigravityAutoCompact
                     { "resume", "▶  恢复监控" },
                     { "mode_fast", "⚡  模式：极速无感（点此切可见确认）" },
                     { "mode_visual", "👁  模式：可见确认（点此切极速无感）" },
+                    { "threads_menu", "🎛  对话独立设置（阈值 / 禁用）" },
+                    { "threads_empty", "（暂无近期活跃对话）" },
+                    { "thread_default", "默认 ({0}K)" },
+                    { "thread_disable", "🚫  关闭此对话自动压缩" },
+                    { "thread_disabled_tag", "已关闭" },
                     { "test", "🔔  测试倒计时提醒弹窗" },
                     { "config", "⚙  打开配置 (config.json)" },
                     { "log", "📄  打开运行日志" },
                     { "autostart_on", "✓  开机自启（已开启）" },
                     { "autostart_off", "○  开机自启（未开启）" },
+                    { "check_update", "🔄  检查更新 (v{0})" },
+                    { "checking_update", "🔄  正在检查更新..." },
+                    { "update_available_menu", "✨  发现新版本 v{0}（点此前往下载）" },
+                    { "update_available_title", "发现新版本 v{0}" },
+                    { "update_available_msg", "当前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即打开 GitHub Release 页面下载新版？" },
+                    { "update_latest_msg", "当前已是最新版本 (v{0})。" },
+                    { "update_err_msg", "检查更新失败，请检查网络连接。\r\n({0})" },
+                    { "update_balloon", "发现新版本 v{0}，右键托盘图标点击即可前往下载。" },
                     { "exit", "✕  退出" },
                     { "status_run", "监控中 · 最高 {0}K · 已压缩 {1} 次 ({2})" },
                     { "status_pause", "已暂停 · 已压缩 {0} 次" },
@@ -197,11 +323,24 @@ namespace AntigravityAutoCompact
                     { "resume", "▶  恢復監控" },
                     { "mode_fast", "⚡  模式：極速無感（點此切可見確認）" },
                     { "mode_visual", "👁  模式：可見確認（點此切極速無感）" },
+                    { "threads_menu", "🎛  對話獨立設定（閾值 / 停用）" },
+                    { "threads_empty", "（暫無近期活躍對話）" },
+                    { "thread_default", "預設 ({0}K)" },
+                    { "thread_disable", "🚫  關閉此對話自動壓縮" },
+                    { "thread_disabled_tag", "已關閉" },
                     { "test", "🔔  測試倒數提醒彈窗" },
                     { "config", "⚙  開啟設定 (config.json)" },
                     { "log", "📄  開啟執行日誌" },
                     { "autostart_on", "✓  開機自動啟動（已開啟）" },
                     { "autostart_off", "○  開機自動啟動（未開啟）" },
+                    { "check_update", "🔄  檢查更新 (v{0})" },
+                    { "checking_update", "🔄  正在檢查更新..." },
+                    { "update_available_menu", "✨  發現新版本 v{0}（點此前往下載）" },
+                    { "update_available_title", "發現新版本 v{0}" },
+                    { "update_available_msg", "目前版本：v{0}\r\n最新版本：v{1}\r\n\r\n是否立即開啟 GitHub Release 頁面下載新版？" },
+                    { "update_latest_msg", "目前已是最新版本 (v{0})。" },
+                    { "update_err_msg", "檢查更新失敗，請檢查網路連線。\r\n({0})" },
+                    { "update_balloon", "發現新版本 v{0}，右鍵托盤圖示點擊即可前往下載。" },
                     { "exit", "✕  結束" },
                     { "status_run", "監控中 · 最高 {0}K · 已壓縮 {1} 次 ({2})" },
                     { "status_pause", "已暫停 · 已壓縮 {0} 次" },
@@ -234,11 +373,24 @@ namespace AntigravityAutoCompact
                 { "resume", "▶  Resume Watcher" },
                 { "mode_fast", "⚡  Mode: Fast & Unobtrusive (Switch to Visual)" },
                 { "mode_visual", "👁  Mode: Visual Confirm (Switch to Fast)" },
+                { "threads_menu", "🎛  Per-Thread Thresholds / Disable" },
+                { "threads_empty", "(No recent active threads)" },
+                { "thread_default", "Default ({0}K)" },
+                { "thread_disable", "🚫  Disable Auto-Compact" },
+                { "thread_disabled_tag", "Disabled" },
                 { "test", "🔔  Test Countdown Popup" },
                 { "config", "⚙  Edit Config (config.json)" },
                 { "log", "📄  Open Log" },
                 { "autostart_on", "✓  Start with Windows (On)" },
                 { "autostart_off", "○  Start with Windows (Off)" },
+                { "check_update", "🔄  Check for Updates (v{0})" },
+                { "checking_update", "🔄  Checking for updates..." },
+                { "update_available_menu", "✨  Update Available: v{0} (Download)" },
+                { "update_available_title", "Update Available: v{0}" },
+                { "update_available_msg", "Current version: v{0}\r\nLatest version: v{1}\r\n\r\nOpen the GitHub Release page to download now?" },
+                { "update_latest_msg", "You are already on the latest version (v{0})." },
+                { "update_err_msg", "Failed to check for updates. Please check your network.\r\n({0})" },
+                { "update_balloon", "New version v{0} is available! Right-click the tray icon to download." },
                 { "exit", "✕  Exit" },
                 { "status_run", "Watching · Peak {0}K · Compacted {1} ({2})" },
                 { "status_pause", "Paused · Compacted {0}" },

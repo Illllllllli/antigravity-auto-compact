@@ -20,6 +20,16 @@ namespace AntigravityAutoCompact
         public int CtxTokens;
         public string Cid;
         public double MtimeAgeSec;
+        public int EffectiveThreshold;
+    }
+
+    internal sealed class ThreadSnapshot
+    {
+        public string Cid;
+        public string CidShort;
+        public string Title;
+        public int CtxTokens;
+        public double MtimeAgeSec;
     }
 
     internal sealed class WatcherService
@@ -31,10 +41,20 @@ namespace AntigravityAutoCompact
         private readonly Control _uiHost;
         private readonly Action _onStatusChanged;
         private readonly Dictionary<string, DateTime> _cooldownUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _snapLock = new object();
+        private List<ThreadSnapshot> _recentThreads = new List<ThreadSnapshot>();
+        private Dictionary<string, string> _cachedTitles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private DateTime _lastTitleFetchUtc = DateTime.MinValue;
 
         private volatile bool _stopRequested;
         private volatile bool _paused;
         private Thread _thread;
+
+        public List<ThreadSnapshot> GetRecentThreads()
+        {
+            lock (_snapLock)
+                return new List<ThreadSnapshot>(_recentThreads);
+        }
 
         public bool IsPaused
         {
@@ -182,8 +202,8 @@ namespace AntigravityAutoCompact
             AppConfig initCfg = AppConfig.Load();
             string initLang = I18n.DetectLang(initCfg.Language);
             Logger.Log(string.Format(
-                "Watcher started (v2.0 native C#) | lang={0} | threshold={1}K | interval={2}s | countdown={3}s | cmd='{4}'",
-                initLang, initCfg.ThresholdTokens / 1000, initCfg.PollIntervalSec, initCfg.CountdownSec, initCfg.CommandText));
+                "Watcher started (v{5} native C#) | lang={0} | threshold={1}K | interval={2}s | countdown={3}s | cmd='{4}'",
+                initLang, initCfg.ThresholdTokens / 1000, initCfg.PollIntervalSec, initCfg.CountdownSec, initCfg.CommandText, AppConfig.AppVersion));
 
             while (!_stopRequested)
             {
@@ -203,7 +223,18 @@ namespace AntigravityAutoCompact
 
                     DateTime now = DateTime.UtcNow;
                     var candidates = new List<CandidateItem>();
+                    var snapshots = new List<ThreadSnapshot>();
                     int maxCtx = 0;
+
+                    if ((now - _lastTitleFetchUtc).TotalSeconds >= 90)
+                    {
+                        var freshTitles = UiaEngine.GetSidebarMap();
+                        if (freshTitles.Count > 0)
+                        {
+                            _cachedTitles = freshTitles;
+                            _lastTitleFetchUtc = now;
+                        }
+                    }
 
                     if (Directory.Exists(BrainDir))
                     {
@@ -216,22 +247,42 @@ namespace AntigravityAutoCompact
                             var info = InspectTranscript(fp, cfg.MinIdleSec);
                             if (info == null) continue;
 
+                            string cachedTitle = null;
+                            _cachedTitles.TryGetValue(cid, out cachedTitle);
+                            string cidShort = cid.Substring(0, Math.Min(8, cid.Length));
+                            snapshots.Add(new ThreadSnapshot
+                            {
+                                Cid = cid,
+                                CidShort = cidShort,
+                                Title = string.IsNullOrEmpty(cachedTitle) ? cidShort : cachedTitle,
+                                CtxTokens = info.CtxTokens,
+                                MtimeAgeSec = info.MtimeAgeSec
+                            });
+
+                            int effThresh = cfg.GetEffectiveThreshold(cid, cachedTitle);
+                            if (effThresh <= 0) continue; // disabled for this conversation
+
                             if (info.CtxTokens > maxCtx) maxCtx = info.CtxTokens;
 
                             DateTime until;
                             if (_cooldownUntil.TryGetValue(cid, out until) && until > now) continue;
 
-                            if (info.CtxTokens >= cfg.ThresholdTokens && info.IsIdle)
+                            if (info.CtxTokens >= effThresh && info.IsIdle)
                             {
                                 candidates.Add(new CandidateItem
                                 {
                                     CtxTokens = info.CtxTokens,
                                     Cid = cid,
-                                    MtimeAgeSec = info.MtimeAgeSec
+                                    MtimeAgeSec = info.MtimeAgeSec,
+                                    EffectiveThreshold = effThresh
                                 });
                             }
                         }
                     }
+
+                    snapshots.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+                    lock (_snapLock)
+                        _recentThreads = snapshots;
 
                     MaxCtxK = maxCtx / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
@@ -240,6 +291,11 @@ namespace AntigravityAutoCompact
                     if (candidates.Count > 0)
                     {
                         var sidebar = UiaEngine.GetSidebarMap();
+                        if (sidebar.Count > 0)
+                        {
+                            _cachedTitles = sidebar;
+                            _lastTitleFetchUtc = DateTime.UtcNow;
+                        }
                         candidates.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
 
                         foreach (var cand in candidates)
@@ -248,18 +304,22 @@ namespace AntigravityAutoCompact
                             string title;
                             if (!sidebar.TryGetValue(cand.Cid, out title)) continue;
 
+                            int effThresh = cfg.GetEffectiveThreshold(cand.Cid, title);
+                            if (effThresh <= 0 || cand.CtxTokens < effThresh) continue;
+
                             string cidShort = cand.Cid.Substring(0, Math.Min(8, cand.Cid.Length));
-                            Logger.Log(string.Format("Candidate: {0} ({1}) ctx={2}K idle={3:F0}s",
-                                title, cidShort, cand.CtxTokens / 1000, cand.MtimeAgeSec));
+                            Logger.Log(string.Format("Candidate: {0} ({1}) ctx={2}K thresh={3}K idle={4:F0}s",
+                                title, cidShort, cand.CtxTokens / 1000, effThresh / 1000, cand.MtimeAgeSec));
 
                             string targetCid = cand.Cid;
                             string targetTitle = title;
+                            int targetThresh = effThresh;
 
                             Func<CompactExecResult> execFn = () =>
                             {
                                 string fp = Path.Combine(BrainDir, targetCid, ".system_generated", "logs", "transcript.jsonl");
                                 var recheck = InspectTranscript(fp, cfg.MinIdleSec);
-                                if (recheck == null || !recheck.IsIdle || recheck.CtxTokens < cfg.ThresholdTokens)
+                                if (recheck == null || !recheck.IsIdle || recheck.CtxTokens < targetThresh)
                                 {
                                     Logger.Log(string.Format("Skipped after recheck (state changed): {0} ({1})", targetTitle, cidShort));
                                     return new CompactExecResult { Ok = false, Detail = tr["detail_changed"], Tag = "SKIP:CHANGED" };
