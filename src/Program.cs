@@ -372,12 +372,32 @@ namespace AntigravityAutoCompact
                     });
                 };
 
+                DashboardForm activeDashboard = null;
+                Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> showMsgKeepDash = (msg, title, btns, icon) =>
+                {
+                    if (activeDashboard != null && !activeDashboard.IsDisposed)
+                        activeDashboard.SuppressDeactivate = true;
+                    try
+                    {
+                        return MessageBox.Show(msg, title, btns, icon);
+                    }
+                    finally
+                    {
+                        if (activeDashboard != null && !activeDashboard.IsDisposed)
+                        {
+                            activeDashboard.SuppressDeactivate = false;
+                            activeDashboard.Activate();
+                            activeDashboard.Invalidate();
+                        }
+                    }
+                };
+
                 Action<bool> runUpdateCheck = (silent) =>
                 {
                     if (updateBusy) return;
                     if (!silent && !string.IsNullOrEmpty(foundUpdateVer))
                     {
-                        var r = MessageBox.Show(
+                        var r = showMsgKeepDash(
                             string.Format(tr["update_available_msg"], AppConfig.AppVersion, foundUpdateVer),
                             string.Format(tr["update_available_title"], foundUpdateVer),
                             MessageBoxButtons.YesNo, MessageBoxIcon.Information);
@@ -398,7 +418,7 @@ namespace AntigravityAutoCompact
                                 if (!ok)
                                 {
                                     if (!silent)
-                                        MessageBox.Show(string.Format(tr["update_err_msg"], err ?? "unknown"),
+                                        showMsgKeepDash(string.Format(tr["update_err_msg"], err ?? "unknown"),
                                             "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                                     return;
                                 }
@@ -419,7 +439,7 @@ namespace AntigravityAutoCompact
                                     }
                                     else
                                     {
-                                        var r = MessageBox.Show(
+                                        var r = showMsgKeepDash(
                                             string.Format(tr["update_available_msg"], AppConfig.AppVersion, latestVer),
                                             string.Format(tr["update_available_title"], latestVer),
                                             MessageBoxButtons.YesNo, MessageBoxIcon.Information);
@@ -429,7 +449,7 @@ namespace AntigravityAutoCompact
                                 }
                                 else if (!silent)
                                 {
-                                    MessageBox.Show(
+                                    showMsgKeepDash(
                                         string.Format(tr["update_latest_msg"], AppConfig.AppVersion),
                                         "Antigravity Auto-Compact", MessageBoxButtons.OK, MessageBoxIcon.Information);
                                 }
@@ -446,7 +466,6 @@ namespace AntigravityAutoCompact
                     runUpdateCheck(true);
                 });
 
-                DashboardForm activeDashboard = null;
                 var callbacks = new DashboardCallbacks
                 {
                     IsPaused = () => watcher.IsPaused,
@@ -455,6 +474,7 @@ namespace AntigravityAutoCompact
                     GetCompactedCount = () => watcher.CompactedCount,
                     GetLastScan = () => watcher.LastScan,
                     GetThreads = () => watcher.GetRecentThreads(),
+                    RequestRefresh = () => watcher.RefreshSnapshotsAsync(),
                     IsAutoStart = IsAutoStartEnabled,
                     ToggleAutoStart = () => SetAutoStart(!IsAutoStartEnabled()),
                     ShowTestPopup = () =>
@@ -482,6 +502,7 @@ namespace AntigravityAutoCompact
                         catch { }
                     },
                     CheckUpdate = () => runUpdateCheck(false),
+                    IsCheckingUpdate = () => updateBusy,
                     GetAvailableUpdateVer = () => foundUpdateVer,
                     ExitApp = () =>
                     {

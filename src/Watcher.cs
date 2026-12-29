@@ -52,7 +52,64 @@ namespace AntigravityAutoCompact
 
         private volatile bool _stopRequested;
         private volatile bool _paused;
+        private int _refreshing;
         private Thread _thread;
+
+        public void RefreshSnapshotsAsync()
+        {
+            if (Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    AppConfig cfg = AppConfig.Load();
+                    var snapshots = new List<ThreadSnapshot>();
+                    int maxCtx = 0;
+                    if (Directory.Exists(BrainDir))
+                    {
+                        foreach (string dir in Directory.GetDirectories(BrainDir))
+                        {
+                            string fp = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                            if (!File.Exists(fp)) continue;
+                            string cid = Path.GetFileName(dir).ToLowerInvariant();
+                            var info = InspectTranscript(fp, cfg.MinIdleSec);
+                            if (info == null) continue;
+
+                            SidebarInfo sbInfo = null;
+                            var sbMap = _cachedSidebar;
+                            bool inSidebar = sbMap.TryGetValue(cid, out sbInfo) && sbInfo != null && !string.IsNullOrEmpty(sbInfo.Title);
+                            string cachedTitle = inSidebar ? sbInfo.Title : null;
+                            string cachedProject = (inSidebar && !string.IsNullOrEmpty(sbInfo.Project)) ? sbInfo.Project : "";
+                            string cidShort = cid.Substring(0, Math.Min(8, cid.Length));
+                            snapshots.Add(new ThreadSnapshot
+                            {
+                                Cid = cid,
+                                CidShort = cidShort,
+                                Title = inSidebar ? cachedTitle : cidShort,
+                                Project = cachedProject,
+                                InSidebar = inSidebar,
+                                IsIdle = info.IsIdle,
+                                CtxTokens = info.CtxTokens,
+                                MtimeAgeSec = info.MtimeAgeSec
+                            });
+                            int effThresh = cfg.GetEffectiveThreshold(cid, cachedTitle);
+                            if (effThresh > 0 && info.CtxTokens > maxCtx) maxCtx = info.CtxTokens;
+                        }
+                    }
+                    snapshots.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+                    lock (_snapLock)
+                        _recentThreads = snapshots;
+                    MaxCtxK = maxCtx / 1000;
+                    LastScan = DateTime.Now.ToString("HH:mm:ss");
+                    NotifyStatus();
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshing, 0);
+                }
+            });
+        }
 
         public List<ThreadSnapshot> GetRecentThreads()
         {
@@ -133,8 +190,7 @@ namespace AntigravityAutoCompact
                 Dictionary<string, object> lastObj = null;
                 int lastCtx = 0;
 
-                int startIdx = Math.Max(0, rawLines.Length - 20);
-                for (int i = rawLines.Length - 1; i >= startIdx; i--)
+                for (int i = rawLines.Length - 1; i >= 0; i--)
                 {
                     string ln = rawLines[i].Trim();
                     if (ln.Length == 0) continue;
@@ -297,9 +353,8 @@ namespace AntigravityAutoCompact
                 {
                     if (_paused)
                     {
-                        LastScan = DateTime.Now.ToString("HH:mm:ss");
-                        NotifyStatus();
-                        SleepInterruptible(2);
+                        RefreshSnapshotsAsync();
+                        SleepInterruptible(5);
                         continue;
                     }
 

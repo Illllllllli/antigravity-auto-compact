@@ -16,12 +16,14 @@ namespace AntigravityAutoCompact
         public Func<int> GetCompactedCount;
         public Func<string> GetLastScan;
         public Func<List<ThreadSnapshot>> GetThreads;
+        public Action RequestRefresh;
         public Func<bool> IsAutoStart;
         public Action ToggleAutoStart;
         public Action ShowTestPopup;
         public Action OpenConfig;
         public Action OpenLog;
         public Action CheckUpdate;
+        public Func<bool> IsCheckingUpdate;
         public Func<string> GetAvailableUpdateVer;
         public Action ExitApp;
     }
@@ -46,6 +48,7 @@ namespace AntigravityAutoCompact
         private int _maxScroll;
         private Point _mousePos = new Point(-999, -999);
         private bool _closing;
+        public bool SuppressDeactivate;
 
         // Interactive hitboxes
         private RectangleF _rcPauseBtn;
@@ -140,9 +143,10 @@ namespace AntigravityAutoCompact
             {
                 ApplyDwmStyling();
                 Activate();
+                if (_cb.RequestRefresh != null) _cb.RequestRefresh();
             };
 
-            Deactivate += (s, e) => SafeClose();
+            Deactivate += (s, e) => { if (!SuppressDeactivate) SafeClose(); };
 
             KeyPreview = true;
             KeyDown += (s, e) =>
@@ -154,11 +158,12 @@ namespace AntigravityAutoCompact
                 }
             };
 
-            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1200 };
+            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             _refreshTimer.Tick += (s, e) =>
             {
                 if (!_pickerOpen)
                 {
+                    if (_cb.RequestRefresh != null) _cb.RequestRefresh();
                     ReloadData();
                     Invalidate();
                 }
@@ -462,14 +467,20 @@ namespace AntigravityAutoCompact
             if (e.Button != MouseButtons.Left) return;
 
             if (_rcPauseBtn.Contains(pt)) { _cb.TogglePause(); Invalidate(); return; }
-            if (_rcVerBadge.Contains(pt)) { SafeClose(); _cb.CheckUpdate(); return; }
+            if (_rcVerBadge.Contains(pt)) { _cb.CheckUpdate(); Invalidate(); return; }
             if (_rcThreshCard.Contains(pt)) { OpenGlobalPicker(); return; }
             if (_rcAutoStartCard.Contains(pt)) { _cb.ToggleAutoStart(); Invalidate(); return; }
 
-            if (_rcFooter[0].Contains(pt)) { SafeClose(); _cb.ShowTestPopup(); return; }
-            if (_rcFooter[1].Contains(pt)) { SafeClose(); _cb.OpenConfig(); return; }
-            if (_rcFooter[2].Contains(pt)) { SafeClose(); _cb.OpenLog(); return; }
-            if (_rcFooter[3].Contains(pt)) { SafeClose(); _cb.CheckUpdate(); return; }
+            if (_rcFooter[0].Contains(pt))
+            {
+                SuppressDeactivate = true;
+                try { _cb.ShowTestPopup(); }
+                finally { SuppressDeactivate = false; if (!IsDisposed) Activate(); }
+                return;
+            }
+            if (_rcFooter[1].Contains(pt)) { _cb.OpenConfig(); return; }
+            if (_rcFooter[2].Contains(pt)) { _cb.OpenLog(); return; }
+            if (_rcFooter[3].Contains(pt)) { _cb.CheckUpdate(); Invalidate(); return; }
             if (_rcFooter[4].Contains(pt)) { SafeClose(); _cb.ExitApp(); return; }
 
             if (_rcListArea.Contains(pt))
@@ -800,12 +811,14 @@ namespace AntigravityAutoCompact
             g.Restore(clipState);
 
             // 6. Footer action bar
+            bool checkingUpd = _cb.IsCheckingUpdate != null && _cb.IsCheckingUpdate();
             string[] fLabels = new[]
             {
                 T("测试弹窗", "測試彈窗", "Test"),
                 T("配置", "設定", "Config"),
                 T("日志", "日誌", "Log"),
-                hasUpd ? T("✨ 更新", "✨ 更新", "✨ Update") : T("检查更新", "檢查更新", "Update"),
+                checkingUpd ? T("检查中...", "檢查中...", "Checking...")
+                    : (hasUpd ? T("✨ 更新", "✨ 更新", "✨ Update") : T("检查更新", "檢查更新", "Update")),
                 T("退出", "結束", "Exit")
             };
             for (int i = 0; i < 5; i++)
