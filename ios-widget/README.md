@@ -32,6 +32,8 @@ Open `config.json` from the tray dashboard (**Config**) and fill in `sync_url` a
 ```
 Save `config.json` — the watcher automatically starts pushing a tiny ~1 KB snapshot every 30s (no restart needed).
 
+> **Cloudflare KV Free Tier Protection**: By default, the Worker throttles KV writes to at most once every **85 seconds** (so a 30s poll cadence writes every ~90s → ≤960 writes/24h, staying safely under Cloudflare KV's 1,000 writes/day free limit while remaining well inside the widget's 5-minute offline threshold). You can override this via the `MIN_WRITE_INTERVAL_SEC` environment variable (`0` to disable on paid plans).
+
 ### Step 3: Add the Widget on iPhone
 1. Install the free **Scriptable** app from the iOS App Store.
 2. Create a new script, paste [`AntigravityWidget.js`](AntigravityWidget.js), and edit the top two lines (`STATUS_URL` ending with `/status` and `SYNC_TOKEN`).
