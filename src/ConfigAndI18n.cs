@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.4.3";
+        public const string AppVersion = "2.4.4";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -299,6 +299,7 @@ namespace AntigravityAutoCompact
                     { "detail_sent", "已直接提交" },
                     { "detail_force", "已强制发送" },
                     { "detail_changed", "对话状态已变化" },
+                    { "detail_draft", "检测到未发送草稿，已跳过本轮" },
                     { "detail_unverified", "未确认提交，60 秒后复检" },
                     { "test_title", "测试线程（不会操作界面）" },
                 };
@@ -353,6 +354,7 @@ namespace AntigravityAutoCompact
                     { "detail_sent", "已直接提交" },
                     { "detail_force", "已強制傳送" },
                     { "detail_changed", "對話狀態已變更" },
+                    { "detail_draft", "偵測到未傳送草稿，已略過本輪" },
                     { "detail_unverified", "未確認提交，60 秒後複檢" },
                     { "test_title", "測試執行緒（不會操作介面）" },
                 };
@@ -405,6 +407,7 @@ namespace AntigravityAutoCompact
                 { "detail_sent", "submitted" },
                 { "detail_force", "force-sent" },
                 { "detail_changed", "thread state changed" },
+                { "detail_draft", "unsent draft detected, deferred 2m" },
                 { "detail_unverified", "submission unverified, rechecking in 60s" },
                 { "test_title", "Test Thread (No UI Click)" },
             };

@@ -452,6 +452,13 @@ namespace AntigravityAutoCompact
                             if (effThresh <= 0 || cand.CtxTokens < effThresh) continue;
 
                             string cidShort = cand.Cid.Substring(0, Math.Min(8, cand.Cid.Length));
+                            if (UiaEngine.HasDraftInActiveConversation(cand.Cid))
+                            {
+                                Logger.Log(string.Format("Skipped (unsent draft in active input): {0} ({1}), deferring 120s", title, cidShort));
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(120);
+                                continue;
+                            }
+
                             Logger.Log(string.Format("Candidate: {0} ({1}) ctx={2}K thresh={3}K idle={4:F0}s",
                                 title, cidShort, cand.CtxTokens / 1000, effThresh / 1000, cand.MtimeAgeSec));
 
@@ -481,6 +488,8 @@ namespace AntigravityAutoCompact
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_force"], Tag = outTag };
                                 if (outTag.StartsWith("OK:SENT"))
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_sent"], Tag = outTag };
+                                if (outTag.StartsWith("SKIP:DRAFT_PRESENT"))
+                                    return new CompactExecResult { Ok = false, Detail = tr["detail_draft"], Tag = "SKIP:DRAFT_PRESENT" };
                                 if (outTag.StartsWith("WARN:UNVERIFIED"))
                                     return new CompactExecResult { Ok = false, Detail = tr["detail_unverified"], Tag = outTag };
                                 return new CompactExecResult { Ok = false, Detail = outTag, Tag = outTag };
@@ -521,6 +530,10 @@ namespace AntigravityAutoCompact
                                 CompactedCount++;
                                 _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
                                 NotifyStatus();
+                            }
+                            else if (tag == "SKIP:DRAFT_PRESENT")
+                            {
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(120);
                             }
                             else if (tag.StartsWith("WARN:UNVERIFIED"))
                             {
