@@ -554,6 +554,26 @@ namespace AntigravityAutoCompact
             return string.Join(",", list.ToArray());
         }
 
+        public static bool HasDraftInActiveConversation(string targetCidLower)
+        {
+            if (string.IsNullOrEmpty(targetCidLower)) return false;
+            Process proc = FindAntigravityProcess();
+            if (proc == null) return false;
+            try
+            {
+                IntPtr hwnd = proc.MainWindowHandle;
+                if (Native.IsIconic(hwnd)) return false;
+                AutomationElement root = AutomationElement.FromHandle(hwnd);
+                string activeCid = GetActiveConversationId(root);
+                if (!string.Equals(activeCid, targetCidLower, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                AutomationElement inputEl = WaitForChatInput(root, 150);
+                if (inputEl == null) return false;
+                return IsInputNonEmpty(inputEl);
+            }
+            catch { return false; }
+        }
+
         public static string RunCompactOnSta(string cidLower, string text, bool forceSend, bool restoreView, string transcriptPath)
         {
             string result = "ERR:UNKNOWN";
@@ -709,6 +729,26 @@ namespace AntigravityAutoCompact
 
             AutomationElement inputEl = WaitForChatInput(root, 800);
             if (inputEl == null) return "ERR:INPUT_NOT_FOUND";
+
+            // Protect user's unsent draft: if input box already has text, skip this round without touching it
+            if (IsInputNonEmpty(inputEl))
+            {
+                if (restoreView)
+                {
+                    if (switched && !string.IsNullOrEmpty(origCid))
+                    {
+                        Native.ForceForeground(hwnd);
+                        Thread.Sleep(50);
+                        SwitchToConversation(root, origCid, null, 750);
+                    }
+                    if (wasMinimized)
+                        Native.ShowWindow(hwnd, 6);
+                    Native.SetCursorPos(prevPt.X, prevPt.Y);
+                    if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
+                        Native.ForceForeground(prevHwnd);
+                }
+                return "SKIP:DRAFT_PRESENT|ms=" + totalSw.ElapsedMilliseconds;
+            }
 
             Rect ir = inputEl.Current.BoundingRectangle;
             Native.ClickAt((int)(ir.X + ir.Width / 2.0), (int)(ir.Y + ir.Height / 2.0));
