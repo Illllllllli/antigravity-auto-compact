@@ -8,6 +8,47 @@ using System.Web.Script.Serialization;
 
 namespace AntigravityAutoCompact
 {
+    internal sealed class PoolQuotaLimit
+    {
+        public bool HasData;
+        public double RemainingPct; // 0..100
+        public DateTime ResetsAtUtc; // DateTime.MinValue if unknown (e.g., 100% full)
+
+        public double UsedPct
+        {
+            get { return Math.Max(0.0, Math.Min(100.0, 100.0 - RemainingPct)); }
+        }
+
+        public bool HasResetTime
+        {
+            get { return ResetsAtUtc > DateTime.MinValue.AddDays(1); }
+        }
+    }
+
+    internal sealed class OfficialPoolQuota
+    {
+        public PoolQuotaLimit Win5h = new PoolQuotaLimit();
+        public PoolQuotaLimit Weekly = new PoolQuotaLimit();
+    }
+
+    internal sealed class OfficialQuotaSnapshot
+    {
+        public DateTime FetchedAtUtc;
+        public string PlanName = "";
+        public OfficialPoolQuota Gemini = new OfficialPoolQuota();
+        public OfficialPoolQuota ClaudeGpt = new OfficialPoolQuota();
+        public string ErrorMessage = "";
+
+        public bool HasAnyData
+        {
+            get
+            {
+                return Gemini.Win5h.HasData || Gemini.Weekly.HasData ||
+                       ClaudeGpt.Win5h.HasData || ClaudeGpt.Weekly.HasData;
+            }
+        }
+    }
+
     internal sealed class UsageWindowTotals
     {
         public long InputTokens;
@@ -16,8 +57,14 @@ namespace AntigravityAutoCompact
         public int Turns;
         public int CheckpointTurns;
         public double WeightedQu;
-        public double QuotaCapQu; // 0 = uncalibrated
-        public double EstQuotaPct; // -1 = uncalibrated
+
+        // Official quota info for this pool + window
+        public bool HasOfficialQuota;
+        public bool OfficialExpired;
+        public double OfficialRemainingPct; // 0..100
+        public double OfficialUsedPct;      // 0..100
+        public DateTime ResetsAtUtc;
+        public DateTime CycleStartUtc;
 
         public double CacheHitRate
         {
@@ -44,7 +91,7 @@ namespace AntigravityAutoCompact
         public int Turns5h;
         public double Qu5h;
         public double Share5hPct;
-        public double EstQuota5hPct; // -1 = uncalibrated
+        public double EstQuota5hPct; // -1 = no official quota synced
 
         public long In7d;
         public long Cache7d;
@@ -52,23 +99,23 @@ namespace AntigravityAutoCompact
         public int Turns7d;
         public double Qu7d;
         public double Share7dPct;
-        public double EstQuota7dPct; // -1 = uncalibrated
+        public double EstQuota7dPct; // -1 = no official quota synced
+    }
 
-        public long InToday;
-        public long CacheToday;
-        public long OutToday;
-        public int TurnsToday;
-        public double QuToday;
-        public double ShareTodayPct;
+    internal sealed class PoolUsageSummary
+    {
+        public UsageWindowTotals Win5h = new UsageWindowTotals();
+        public UsageWindowTotals Win7d = new UsageWindowTotals();
+        public List<ThreadUsageItem> Threads = new List<ThreadUsageItem>();
     }
 
     internal sealed class UsageSummarySnapshot
     {
         public DateTime ComputedAtLocal;
-        public UsageWindowTotals Win5h = new UsageWindowTotals();
-        public UsageWindowTotals WinToday = new UsageWindowTotals();
-        public UsageWindowTotals Win7d = new UsageWindowTotals();
-        public List<ThreadUsageItem> Threads = new List<ThreadUsageItem>();
+        public DateTime OfficialFetchedAtUtc;
+        public string PlanName = "";
+        public PoolUsageSummary Gemini = new PoolUsageSummary();
+        public PoolUsageSummary ClaudeGpt = new PoolUsageSummary();
     }
 
     internal sealed class TokenStatsStore
@@ -89,10 +136,13 @@ namespace AntigravityAutoCompact
             public long Offset;
             public long LastWriteTicks;
             public string LastModel = "";
-            public Dictionary<long, BucketAcc> Q15 = new Dictionary<long, BucketAcc>();
-            public Dictionary<long, BucketAcc> H1 = new Dictionary<long, BucketAcc>();
+            public Dictionary<long, BucketAcc> GemQ15 = new Dictionary<long, BucketAcc>();
+            public Dictionary<long, BucketAcc> GemH1 = new Dictionary<long, BucketAcc>();
+            public Dictionary<long, BucketAcc> ClQ15 = new Dictionary<long, BucketAcc>();
+            public Dictionary<long, BucketAcc> ClH1 = new Dictionary<long, BucketAcc>();
         }
 
+        private const int CacheVersion = 2;
         private static readonly string CachePath = Path.Combine(AppConfig.BaseDir, "token_stats_cache.json");
         private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -104,6 +154,7 @@ namespace AntigravityAutoCompact
 
         private readonly object _lock = new object();
         private readonly Dictionary<string, FileCacheEntry> _files = new Dictionary<string, FileCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        private OfficialQuotaSnapshot _official = new OfficialQuotaSnapshot();
         private UsageSummarySnapshot _latest = new UsageSummarySnapshot { ComputedAtLocal = DateTime.Now };
         private DateTime _lastSaveUtc = DateTime.MinValue;
         private bool _loaded;
@@ -112,6 +163,38 @@ namespace AntigravityAutoCompact
         {
             lock (_lock)
                 return _latest;
+        }
+
+        public OfficialQuotaSnapshot GetOfficialQuota()
+        {
+            lock (_lock)
+                return _official;
+        }
+
+        public void SetOfficialQuota(OfficialQuotaSnapshot snap, string brainDir, Dictionary<string, SidebarInfo> sidebarMap)
+        {
+            if (snap == null || !snap.HasAnyData) return;
+            lock (_lock)
+            {
+                if (!_loaded)
+                {
+                    LoadCacheLocked();
+                    _loaded = true;
+                }
+                _official = snap;
+                SaveCacheLocked();
+                _lastSaveUtc = DateTime.UtcNow;
+                _latest = BuildSnapshotLocked(DateTime.UtcNow, sidebarMap);
+            }
+        }
+
+        public static bool IsClaudeOrGptModel(string model)
+        {
+            if (string.IsNullOrEmpty(model)) return false;
+            string m = model.ToLowerInvariant();
+            return m.Contains("claude") || m.Contains("sonnet") || m.Contains("opus") || m.Contains("haiku") ||
+                   m.Contains("gpt") || m.Contains("openai") || m.Contains("codex") ||
+                   m.StartsWith("o1") || m.StartsWith("o3") || m.StartsWith("o4");
         }
 
         public static double GetModelWeight(string model, bool isCheckpoint)
@@ -135,6 +218,7 @@ namespace AntigravityAutoCompact
 
         public static string FormatTokensShort(long tokens)
         {
+            if (tokens >= 1000000000) return string.Format(CultureInfo.InvariantCulture, "{0:F2}B", tokens / 1000000000.0);
             if (tokens >= 100000000) return string.Format(CultureInfo.InvariantCulture, "{0:F0}M", tokens / 1000000.0);
             if (tokens >= 10000000) return string.Format(CultureInfo.InvariantCulture, "{0:F1}M", tokens / 1000000.0);
             if (tokens >= 1000000) return string.Format(CultureInfo.InvariantCulture, "{0:F2}M", tokens / 1000000.0);
@@ -143,7 +227,29 @@ namespace AntigravityAutoCompact
             return tokens.ToString(CultureInfo.InvariantCulture);
         }
 
-        public UsageSummarySnapshot Refresh(string brainDir, Dictionary<string, SidebarInfo> sidebarMap, AppConfig cfg)
+        public static string FormatResetRemaining(DateTime resetsAtUtc, string lang)
+        {
+            if (resetsAtUtc <= DateTime.MinValue.AddDays(1)) return "";
+            TimeSpan rem = resetsAtUtc - DateTime.UtcNow;
+            if (rem.TotalMinutes <= 0)
+                return lang == "en" ? "resetting" : (lang == "zh-TW" ? "已重置" : "已重置");
+            int d = (int)rem.TotalDays;
+            int h = rem.Hours;
+            int m = rem.Minutes;
+            if (d > 0)
+                return lang == "en"
+                    ? string.Format("{0}d {1}h", d, h)
+                    : (lang == "zh-TW" ? string.Format("{0}天{1}小時", d, h) : string.Format("{0}天{1}小时", d, h));
+            if (h > 0)
+                return lang == "en"
+                    ? string.Format("{0}h {1}m", h, m)
+                    : (lang == "zh-TW" ? string.Format("{0}小時{1}分", h, m) : string.Format("{0}小时{1}分", h, m));
+            return lang == "en"
+                ? string.Format("{0}m", Math.Max(1, m))
+                : string.Format("{0}分", Math.Max(1, m));
+        }
+
+        public UsageSummarySnapshot Refresh(string brainDir, Dictionary<string, SidebarInfo> sidebarMap)
         {
             lock (_lock)
             {
@@ -176,7 +282,6 @@ namespace AntigravityAutoCompact
                         catch { continue; }
 
                         string cid = Path.GetFileName(dir).ToLowerInvariant();
-                        // Skip conversations untouched for >8 days (cannot contribute to 5h/Today/7d windows)
                         if ((nowUtc - fi.LastWriteTimeUtc).TotalDays > 8.5)
                         {
                             if (_files.Remove(cid)) dirty = true;
@@ -194,16 +299,16 @@ namespace AntigravityAutoCompact
                         long curLen = fi.Length;
                         long curTicks = fi.LastWriteTimeUtc.Ticks;
 
-                        // Fast path: unchanged file -> 0 bytes read
                         if (entry.Offset == curLen && entry.LastWriteTicks == curTicks)
                             continue;
 
                         if (curLen < entry.Offset)
                         {
-                            // File was truncated/replaced: reset incremental state
                             entry.Offset = 0;
-                            entry.Q15.Clear();
-                            entry.H1.Clear();
+                            entry.GemQ15.Clear();
+                            entry.GemH1.Clear();
+                            entry.ClQ15.Clear();
+                            entry.ClH1.Clear();
                         }
 
                         if (ScanIncremental(fp, entry, minKeepQ15, minKeepH1))
@@ -214,7 +319,6 @@ namespace AntigravityAutoCompact
                     }
                 }
 
-                // Prune expired buckets and deleted conversations
                 var toRemove = new List<string>();
                 foreach (var kv in _files)
                 {
@@ -224,8 +328,11 @@ namespace AntigravityAutoCompact
                         dirty = true;
                         continue;
                     }
-                    if (PruneBuckets(kv.Value.Q15, minKeepQ15) | PruneBuckets(kv.Value.H1, minKeepH1))
-                        dirty = true;
+                    bool p = PruneBuckets(kv.Value.GemQ15, minKeepQ15) |
+                             PruneBuckets(kv.Value.GemH1, minKeepH1) |
+                             PruneBuckets(kv.Value.ClQ15, minKeepQ15) |
+                             PruneBuckets(kv.Value.ClH1, minKeepH1);
+                    if (p) dirty = true;
                 }
                 foreach (string k in toRemove) _files.Remove(k);
 
@@ -235,7 +342,7 @@ namespace AntigravityAutoCompact
                     _lastSaveUtc = nowUtc;
                 }
 
-                _latest = BuildSnapshotLocked(nowUtc, sidebarMap, cfg);
+                _latest = BuildSnapshotLocked(nowUtc, sidebarMap);
                 return _latest;
             }
         }
@@ -272,7 +379,7 @@ namespace AntigravityAutoCompact
                             long h1 = (long)((tsUtc - UnixEpoch).TotalHours);
                             if (h1 < minKeepH1) continue;
 
-                            string model = "";
+                            string model = entry.LastModel;
                             if (isPlanner)
                             {
                                 Match mm = RxModel.Match(line);
@@ -283,10 +390,21 @@ namespace AntigravityAutoCompact
                                 }
                             }
 
+                            bool isClaudePool = IsClaudeOrGptModel(model);
                             double qu = ComputeWeightedQu(inp, cache, outp, model, isCp);
-                            AddToBucket(entry.H1, h1, inp, cache, outp, isCp, qu);
-                            if (q15 >= minKeepQ15)
-                                AddToBucket(entry.Q15, q15, inp, cache, outp, isCp, qu);
+
+                            if (isClaudePool)
+                            {
+                                AddToBucket(entry.ClH1, h1, inp, cache, outp, isCp, qu);
+                                if (q15 >= minKeepQ15)
+                                    AddToBucket(entry.ClQ15, q15, inp, cache, outp, isCp, qu);
+                            }
+                            else
+                            {
+                                AddToBucket(entry.GemH1, h1, inp, cache, outp, isCp, qu);
+                                if (q15 >= minKeepQ15)
+                                    AddToBucket(entry.GemQ15, q15, inp, cache, outp, isCp, qu);
+                            }
                         }
                     }
 
@@ -352,30 +470,74 @@ namespace AntigravityAutoCompact
             return true;
         }
 
-        private UsageSummarySnapshot BuildSnapshotLocked(DateTime nowUtc, Dictionary<string, SidebarInfo> sidebarMap, AppConfig cfg)
+        private UsageSummarySnapshot BuildSnapshotLocked(DateTime nowUtc, Dictionary<string, SidebarInfo> sidebarMap)
         {
-            var snap = new UsageSummarySnapshot { ComputedAtLocal = DateTime.Now };
+            var snap = new UsageSummarySnapshot
+            {
+                ComputedAtLocal = DateTime.Now,
+                OfficialFetchedAtUtc = _official != null ? _official.FetchedAtUtc : DateTime.MinValue,
+                PlanName = _official != null ? (_official.PlanName ?? "") : ""
+            };
 
-            long nowQ15 = (long)((nowUtc - UnixEpoch).TotalMinutes / 15.0);
-            long min5hQ15 = nowQ15 - 19; // 20 x 15-min buckets = exact 5h rolling window
+            snap.Gemini = BuildPoolSummaryLocked(nowUtc, sidebarMap, false, _official != null ? _official.Gemini : null);
+            snap.ClaudeGpt = BuildPoolSummaryLocked(nowUtc, sidebarMap, true, _official != null ? _official.ClaudeGpt : null);
+            return snap;
+        }
 
-            long nowH1 = (long)((nowUtc - UnixEpoch).TotalHours);
-            long min7dH1 = nowH1 - 167; // 168 x 1-hour buckets = exact 7d rolling window
+        private PoolUsageSummary BuildPoolSummaryLocked(
+            DateTime nowUtc,
+            Dictionary<string, SidebarInfo> sidebarMap,
+            bool isClaudePool,
+            OfficialPoolQuota offPool)
+        {
+            var pool = new PoolUsageSummary();
 
-            DateTime localMidnightUtc = DateTime.Today.ToUniversalTime();
-            long todayStartH1 = (long)Math.Floor((localMidnightUtc - UnixEpoch).TotalHours);
+            // Determine exact cycle starts from synced official reset timestamps (fallback to rolling 5h / 7d)
+            DateTime cycleStart5hUtc = nowUtc.AddHours(-5);
+            if (offPool != null && offPool.Win5h.HasData)
+            {
+                pool.Win5h.HasOfficialQuota = true;
+                pool.Win5h.OfficialRemainingPct = offPool.Win5h.RemainingPct;
+                pool.Win5h.OfficialUsedPct = offPool.Win5h.UsedPct;
+                pool.Win5h.ResetsAtUtc = offPool.Win5h.ResetsAtUtc;
+                if (offPool.Win5h.HasResetTime)
+                {
+                    if (offPool.Win5h.ResetsAtUtc <= nowUtc)
+                        pool.Win5h.OfficialExpired = true;
+                    else
+                        cycleStart5hUtc = offPool.Win5h.ResetsAtUtc.AddHours(-5);
+                }
+            }
+            pool.Win5h.CycleStartUtc = cycleStart5hUtc;
 
-            snap.Win5h.QuotaCapQu = cfg != null ? cfg.QuotaCap5hQu : 0;
-            snap.Win7d.QuotaCapQu = cfg != null ? cfg.QuotaCap7dQu : 0;
-            snap.Win5h.EstQuotaPct = -1;
-            snap.Win7d.EstQuotaPct = -1;
-            snap.WinToday.EstQuotaPct = -1;
+            DateTime cycleStart7dUtc = nowUtc.AddDays(-7);
+            if (offPool != null && offPool.Weekly.HasData)
+            {
+                pool.Win7d.HasOfficialQuota = true;
+                pool.Win7d.OfficialRemainingPct = offPool.Weekly.RemainingPct;
+                pool.Win7d.OfficialUsedPct = offPool.Weekly.UsedPct;
+                pool.Win7d.ResetsAtUtc = offPool.Weekly.ResetsAtUtc;
+                if (offPool.Weekly.HasResetTime)
+                {
+                    if (offPool.Weekly.ResetsAtUtc <= nowUtc)
+                        pool.Win7d.OfficialExpired = true;
+                    else
+                        cycleStart7dUtc = offPool.Weekly.ResetsAtUtc.AddDays(-7);
+                }
+            }
+            pool.Win7d.CycleStartUtc = cycleStart7dUtc;
+
+            long min5hQ15 = (long)Math.Floor((cycleStart5hUtc - UnixEpoch).TotalMinutes / 15.0);
+            long min7dH1 = (long)Math.Floor((cycleStart7dUtc - UnixEpoch).TotalHours);
 
             var items = new List<ThreadUsageItem>();
             foreach (var kv in _files)
             {
                 string cid = kv.Key;
                 FileCacheEntry entry = kv.Value;
+                var q15Map = isClaudePool ? entry.ClQ15 : entry.GemQ15;
+                var h1Map = isClaudePool ? entry.ClH1 : entry.GemH1;
+                if (q15Map.Count == 0 && h1Map.Count == 0) continue;
 
                 var item = new ThreadUsageItem
                 {
@@ -400,7 +562,7 @@ namespace AntigravityAutoCompact
                     item.Project = "";
                 }
 
-                foreach (var b in entry.Q15.Values)
+                foreach (var b in q15Map.Values)
                 {
                     if (b.Key < min5hQ15) continue;
                     item.In5h += b.In;
@@ -408,72 +570,60 @@ namespace AntigravityAutoCompact
                     item.Out5h += b.Out;
                     item.Turns5h += b.Turns;
                     item.Qu5h += b.Qu;
-                    snap.Win5h.CheckpointTurns += b.CpTurns;
+                    pool.Win5h.CheckpointTurns += b.CpTurns;
                 }
 
-                foreach (var b in entry.H1.Values)
+                foreach (var b in h1Map.Values)
                 {
-                    if (b.Key >= min7dH1)
-                    {
-                        item.In7d += b.In;
-                        item.Cache7d += b.Cache;
-                        item.Out7d += b.Out;
-                        item.Turns7d += b.Turns;
-                        item.Qu7d += b.Qu;
-                        snap.Win7d.CheckpointTurns += b.CpTurns;
-                    }
-                    if (b.Key >= todayStartH1)
-                    {
-                        item.InToday += b.In;
-                        item.CacheToday += b.Cache;
-                        item.OutToday += b.Out;
-                        item.TurnsToday += b.Turns;
-                        item.QuToday += b.Qu;
-                        snap.WinToday.CheckpointTurns += b.CpTurns;
-                    }
+                    if (b.Key < min7dH1) continue;
+                    item.In7d += b.In;
+                    item.Cache7d += b.Cache;
+                    item.Out7d += b.Out;
+                    item.Turns7d += b.Turns;
+                    item.Qu7d += b.Qu;
+                    pool.Win7d.CheckpointTurns += b.CpTurns;
                 }
 
                 if (item.Turns7d <= 0 && item.Turns5h <= 0) continue;
 
-                snap.Win5h.InputTokens += item.In5h;
-                snap.Win5h.CacheReadTokens += item.Cache5h;
-                snap.Win5h.OutputTokens += item.Out5h;
-                snap.Win5h.Turns += item.Turns5h;
-                snap.Win5h.WeightedQu += item.Qu5h;
+                pool.Win5h.InputTokens += item.In5h;
+                pool.Win5h.CacheReadTokens += item.Cache5h;
+                pool.Win5h.OutputTokens += item.Out5h;
+                pool.Win5h.Turns += item.Turns5h;
+                pool.Win5h.WeightedQu += item.Qu5h;
 
-                snap.WinToday.InputTokens += item.InToday;
-                snap.WinToday.CacheReadTokens += item.CacheToday;
-                snap.WinToday.OutputTokens += item.OutToday;
-                snap.WinToday.Turns += item.TurnsToday;
-                snap.WinToday.WeightedQu += item.QuToday;
-
-                snap.Win7d.InputTokens += item.In7d;
-                snap.Win7d.CacheReadTokens += item.Cache7d;
-                snap.Win7d.OutputTokens += item.Out7d;
-                snap.Win7d.Turns += item.Turns7d;
-                snap.Win7d.WeightedQu += item.Qu7d;
+                pool.Win7d.InputTokens += item.In7d;
+                pool.Win7d.CacheReadTokens += item.Cache7d;
+                pool.Win7d.OutputTokens += item.Out7d;
+                pool.Win7d.Turns += item.Turns7d;
+                pool.Win7d.WeightedQu += item.Qu7d;
 
                 items.Add(item);
             }
 
-            if (snap.Win5h.QuotaCapQu > 0)
-                snap.Win5h.EstQuotaPct = snap.Win5h.WeightedQu * 100.0 / snap.Win5h.QuotaCapQu;
-            if (snap.Win7d.QuotaCapQu > 0)
-                snap.Win7d.EstQuotaPct = snap.Win7d.WeightedQu * 100.0 / snap.Win7d.QuotaCapQu;
+            bool valid5hOff = pool.Win5h.HasOfficialQuota && !pool.Win5h.OfficialExpired;
+            bool valid7dOff = pool.Win7d.HasOfficialQuota && !pool.Win7d.OfficialExpired;
 
             foreach (var it in items)
             {
-                if (snap.Win5h.WeightedQu > 0)
-                    it.Share5hPct = it.Qu5h * 100.0 / snap.Win5h.WeightedQu;
-                if (snap.Win7d.WeightedQu > 0)
-                    it.Share7dPct = it.Qu7d * 100.0 / snap.Win7d.WeightedQu;
-                if (snap.WinToday.WeightedQu > 0)
-                    it.ShareTodayPct = it.QuToday * 100.0 / snap.WinToday.WeightedQu;
+                if (pool.Win5h.WeightedQu > 0)
+                    it.Share5hPct = it.Qu5h * 100.0 / pool.Win5h.WeightedQu;
+                if (pool.Win7d.WeightedQu > 0)
+                    it.Share7dPct = it.Qu7d * 100.0 / pool.Win7d.WeightedQu;
 
-                if (snap.Win5h.QuotaCapQu > 0)
-                    it.EstQuota5hPct = it.Qu5h * 100.0 / snap.Win5h.QuotaCapQu;
-                if (snap.Win7d.QuotaCapQu > 0)
-                    it.EstQuota7dPct = it.Qu7d * 100.0 / snap.Win7d.QuotaCapQu;
+                // Exact proportional attribution against official cycle used %
+                if (valid5hOff)
+                {
+                    it.EstQuota5hPct = (pool.Win5h.WeightedQu > 0 && pool.Win5h.OfficialUsedPct > 0)
+                        ? (pool.Win5h.OfficialUsedPct * (it.Qu5h / pool.Win5h.WeightedQu))
+                        : 0.0;
+                }
+                if (valid7dOff)
+                {
+                    it.EstQuota7dPct = (pool.Win7d.WeightedQu > 0 && pool.Win7d.OfficialUsedPct > 0)
+                        ? (pool.Win7d.OfficialUsedPct * (it.Qu7d / pool.Win7d.WeightedQu))
+                        : 0.0;
+                }
             }
 
             items.Sort((a, b) =>
@@ -482,8 +632,8 @@ namespace AntigravityAutoCompact
                 if (c != 0) return c;
                 return b.Qu7d.CompareTo(a.Qu7d);
             });
-            snap.Threads = items;
-            return snap;
+            pool.Threads = items;
+            return pool;
         }
 
         private void LoadCacheLocked()
@@ -495,6 +645,14 @@ namespace AntigravityAutoCompact
                 var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
                 var root = ser.Deserialize<Dictionary<string, object>>(raw);
                 if (root == null) return;
+
+                // Load official quota even if bucket cache version changed
+                object offObj;
+                if (root.TryGetValue("official", out offObj) && offObj != null)
+                    _official = DeserializeOfficial(offObj as Dictionary<string, object>);
+
+                if (GetLong(root, "v") != CacheVersion) return;
+
                 object filesObj;
                 if (!root.TryGetValue("files", out filesObj)) return;
                 var filesDict = filesObj as Dictionary<string, object>;
@@ -510,8 +668,10 @@ namespace AntigravityAutoCompact
                         LastWriteTicks = GetLong(d, "mt"),
                         LastModel = GetStr(d, "m")
                     };
-                    LoadBucketArray(d, "q15", e.Q15);
-                    LoadBucketArray(d, "h1", e.H1);
+                    LoadBucketArray(d, "gq15", e.GemQ15);
+                    LoadBucketArray(d, "gh1", e.GemH1);
+                    LoadBucketArray(d, "cq15", e.ClQ15);
+                    LoadBucketArray(d, "ch1", e.ClH1);
                     _files[kv.Key.ToLowerInvariant()] = e;
                 }
             }
@@ -531,13 +691,16 @@ namespace AntigravityAutoCompact
                         { "off", e.Offset },
                         { "mt", e.LastWriteTicks },
                         { "m", e.LastModel ?? "" },
-                        { "q15", SerializeBuckets(e.Q15) },
-                        { "h1", SerializeBuckets(e.H1) }
+                        { "gq15", SerializeBuckets(e.GemQ15) },
+                        { "gh1", SerializeBuckets(e.GemH1) },
+                        { "cq15", SerializeBuckets(e.ClQ15) },
+                        { "ch1", SerializeBuckets(e.ClH1) }
                     };
                 }
                 var payload = new Dictionary<string, object>
                 {
-                    { "v", 1 },
+                    { "v", CacheVersion },
+                    { "official", SerializeOfficial(_official) },
                     { "files", filesDict }
                 };
                 var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -548,6 +711,64 @@ namespace AntigravityAutoCompact
                 File.Move(tmp, CachePath);
             }
             catch { }
+        }
+
+        private static Dictionary<string, object> SerializeOfficial(OfficialQuotaSnapshot off)
+        {
+            if (off == null) return new Dictionary<string, object>();
+            return new Dictionary<string, object>
+            {
+                { "at", off.FetchedAtUtc > DateTime.MinValue ? off.FetchedAtUtc.Ticks : 0L },
+                { "plan", off.PlanName ?? "" },
+                { "g5", SerializeLimit(off.Gemini.Win5h) },
+                { "gw", SerializeLimit(off.Gemini.Weekly) },
+                { "c5", SerializeLimit(off.ClaudeGpt.Win5h) },
+                { "cw", SerializeLimit(off.ClaudeGpt.Weekly) }
+            };
+        }
+
+        private static Dictionary<string, object> SerializeLimit(PoolQuotaLimit lim)
+        {
+            return new Dictionary<string, object>
+            {
+                { "ok", lim.HasData ? 1 : 0 },
+                { "rem", Math.Round(lim.RemainingPct, 1) },
+                { "rst", lim.HasResetTime ? lim.ResetsAtUtc.Ticks : 0L }
+            };
+        }
+
+        private static OfficialQuotaSnapshot DeserializeOfficial(Dictionary<string, object> d)
+        {
+            var off = new OfficialQuotaSnapshot();
+            if (d == null) return off;
+            long at = GetLong(d, "at");
+            if (at > 0) off.FetchedAtUtc = new DateTime(at, DateTimeKind.Utc);
+            off.PlanName = GetStr(d, "plan");
+            off.Gemini.Win5h = DeserializeLimit(d, "g5");
+            off.Gemini.Weekly = DeserializeLimit(d, "gw");
+            off.ClaudeGpt.Win5h = DeserializeLimit(d, "c5");
+            off.ClaudeGpt.Weekly = DeserializeLimit(d, "cw");
+            return off;
+        }
+
+        private static PoolQuotaLimit DeserializeLimit(Dictionary<string, object> parent, string key)
+        {
+            var lim = new PoolQuotaLimit();
+            object o;
+            if (!parent.TryGetValue(key, out o)) return lim;
+            var d = o as Dictionary<string, object>;
+            if (d == null) return lim;
+            lim.HasData = GetLong(d, "ok") != 0;
+            object remObj;
+            if (d.TryGetValue("rem", out remObj) && remObj != null)
+            {
+                double r;
+                if (double.TryParse(remObj.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out r))
+                    lim.RemainingPct = r;
+            }
+            long rst = GetLong(d, "rst");
+            if (rst > 0) lim.ResetsAtUtc = new DateTime(rst, DateTimeKind.Utc);
+            return lim;
         }
 
         private static List<object> SerializeBuckets(Dictionary<long, BucketAcc> map)

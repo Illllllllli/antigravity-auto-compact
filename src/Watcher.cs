@@ -55,6 +55,7 @@ namespace AntigravityAutoCompact
         private volatile bool _stopRequested;
         private volatile bool _paused;
         private int _refreshing;
+        private int _syncingQuota;
         private Thread _thread;
 
         public void RefreshSnapshotsAsync()
@@ -110,7 +111,7 @@ namespace AntigravityAutoCompact
                         _recentThreads = snapshots;
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
-                    _statsStore.Refresh(BrainDir, _cachedSidebar, cfg);
+                    _statsStore.Refresh(BrainDir, _cachedSidebar);
                     NotifyStatus();
                 }
                 catch { }
@@ -132,9 +133,56 @@ namespace AntigravityAutoCompact
             return _statsStore.GetLatest();
         }
 
-        public UsageSummarySnapshot RefreshUsageNow()
+        public bool IsSyncingQuota
         {
-            return _statsStore.Refresh(BrainDir, _cachedSidebar, AppConfig.Load());
+            get { return _syncingQuota != 0; }
+        }
+
+        public void SyncOfficialQuotaAsync(Action<OfficialQuotaSnapshot> onComplete)
+        {
+            if (Interlocked.CompareExchange(ref _syncingQuota, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                OfficialQuotaSnapshot res = null;
+                try
+                {
+                    res = UiaEngine.ReadOfficialQuotaOnSta();
+                    if (res != null && res.HasAnyData)
+                    {
+                        _statsStore.SetOfficialQuota(res, BrainDir, _cachedSidebar);
+                        _statsStore.Refresh(BrainDir, _cachedSidebar);
+                        Logger.Log(string.Format(
+                            "Official quota synced: plan='{0}' | Gemini 5h={1:F0}%rem 7d={2:F0}%rem | Claude/GPT 5h={3:F0}%rem 7d={4:F0}%rem",
+                            res.PlanName ?? "",
+                            res.Gemini.Win5h.HasData ? res.Gemini.Win5h.RemainingPct : -1,
+                            res.Gemini.Weekly.HasData ? res.Gemini.Weekly.RemainingPct : -1,
+                            res.ClaudeGpt.Win5h.HasData ? res.ClaudeGpt.Win5h.RemainingPct : -1,
+                            res.ClaudeGpt.Weekly.HasData ? res.ClaudeGpt.Weekly.RemainingPct : -1));
+                    }
+                    else
+                    {
+                        Logger.Log("Official quota sync failed: " + (res != null ? res.ErrorMessage : "null"));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    res = new OfficialQuotaSnapshot { ErrorMessage = ex.Message };
+                    Logger.Log("Official quota sync error: " + ex.Message);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _syncingQuota, 0);
+                    if (onComplete != null)
+                    {
+                        try
+                        {
+                            if (_uiHost != null && !_uiHost.IsDisposed && _uiHost.IsHandleCreated)
+                                _uiHost.BeginInvoke((Action)(() => onComplete(res)));
+                        }
+                        catch { }
+                    }
+                }
+            });
         }
 
         public bool IsPaused
@@ -331,16 +379,15 @@ namespace AntigravityAutoCompact
             var usageSnap = _statsStore.GetLatest();
             var usageDict = new Dictionary<string, object>
             {
-                { "h5_in", usageSnap.Win5h.InputTokens },
-                { "h5_out", usageSnap.Win5h.OutputTokens },
-                { "h5_cache", usageSnap.Win5h.CacheReadTokens },
-                { "h5_turns", usageSnap.Win5h.Turns },
-                { "h5_est_pct", usageSnap.Win5h.EstQuotaPct >= 0 ? (object)Math.Round(usageSnap.Win5h.EstQuotaPct, 1) : null },
-                { "d7_in", usageSnap.Win7d.InputTokens },
-                { "d7_out", usageSnap.Win7d.OutputTokens },
-                { "d7_cache", usageSnap.Win7d.CacheReadTokens },
-                { "d7_turns", usageSnap.Win7d.Turns },
-                { "d7_est_pct", usageSnap.Win7d.EstQuotaPct >= 0 ? (object)Math.Round(usageSnap.Win7d.EstQuotaPct, 1) : null }
+                { "plan", usageSnap.PlanName ?? "" },
+                { "gemini_5h_in", usageSnap.Gemini.Win5h.InputTokens },
+                { "gemini_5h_out", usageSnap.Gemini.Win5h.OutputTokens },
+                { "gemini_5h_rem_pct", usageSnap.Gemini.Win5h.HasOfficialQuota ? (object)Math.Round(usageSnap.Gemini.Win5h.OfficialRemainingPct, 1) : null },
+                { "gemini_7d_in", usageSnap.Gemini.Win7d.InputTokens },
+                { "gemini_7d_out", usageSnap.Gemini.Win7d.OutputTokens },
+                { "gemini_7d_rem_pct", usageSnap.Gemini.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.Gemini.Win7d.OfficialRemainingPct, 1) : null },
+                { "claude_5h_rem_pct", usageSnap.ClaudeGpt.Win5h.HasOfficialQuota ? (object)Math.Round(usageSnap.ClaudeGpt.Win5h.OfficialRemainingPct, 1) : null },
+                { "claude_7d_rem_pct", usageSnap.ClaudeGpt.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.ClaudeGpt.Win7d.OfficialRemainingPct, 1) : null }
             };
 
             var payload = new Dictionary<string, object>
@@ -490,7 +537,7 @@ namespace AntigravityAutoCompact
 
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
-                    _statsStore.Refresh(BrainDir, _cachedSidebar, cfg);
+                    _statsStore.Refresh(BrainDir, _cachedSidebar);
                     NotifyStatus();
                     PushSyncSnapshotAsync(cfg, snapshots, firstSync);
                     firstSync = false;

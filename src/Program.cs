@@ -17,7 +17,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Antigravity Auto-Compact")]
 [assembly: AssemblyCompany("Illli")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Illli")]
-[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.5.1.0")]
 
 namespace AntigravityAutoCompact
 {
@@ -475,7 +475,8 @@ namespace AntigravityAutoCompact
                     GetLastScan = () => watcher.LastScan,
                     GetThreads = () => watcher.GetRecentThreads(),
                     GetUsageSummary = () => watcher.GetUsageSummary(),
-                    RefreshUsageNow = () => watcher.RefreshUsageNow(),
+                    IsSyncingQuota = () => watcher.IsSyncingQuota,
+                    SyncOfficialQuota = (cbDone) => watcher.SyncOfficialQuotaAsync(cbDone),
                     RequestRefresh = () => watcher.RefreshSnapshotsAsync(),
                     IsAutoStart = IsAutoStartEnabled,
                     ToggleAutoStart = () => SetAutoStart(!IsAutoStartEnabled()),

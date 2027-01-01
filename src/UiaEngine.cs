@@ -1173,5 +1173,298 @@ namespace AntigravityAutoCompact
                 Native.ForceForeground(prevHwnd);
             return tag;
         }
+
+        private static readonly Regex SettingsBtnRegex = new Regex(@"^(设置|設定|Settings)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex UsageTabBtnRegex = new Regex(@"^(用量|Usage)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex CloseDlgBtnRegex = new Regex(@"^(关闭|關閉|Close)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex PlanNameRegex = new Regex(@"(?:您的方案|您的方案|Your plan)\s*[:：]\s*(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex PoolGeminiRegex = new Regex(@"^Gemini\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex PoolClaudeRegex = new Regex(@"^(?:Claude|GPT)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex LimitWeeklyRegex = new Regex(@"(?:每周|每週|Weekly)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex Limit5hRegex = new Regex(@"(?:5\s*小时|5\s*小時|5\s*h\b|5-hour)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ResetSentenceRegex = new Regex(@"(?:刷新|重置|Reset|in\s+\d)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ResetSpanSliceRegex = new Regex(@"(?:将在|將在|\bin\s+)(.+)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex QuotaPctRegex = new Regex(@"^(?:剩余|剩餘|Remaining)?\s*(\d+(?:\.\d+)?)\s*%", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ResetDaysRegex = new Regex(@"(\d+)\s*(?:天|d\b|day)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ResetHoursRegex = new Regex(@"(\d+)\s*(?:小时|小時|h\b|hour|hr)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ResetMinsRegex = new Regex(@"(\d+)\s*(?:分钟|分鐘|m\b|min)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        public static OfficialQuotaSnapshot ReadOfficialQuotaOnSta()
+        {
+            OfficialQuotaSnapshot snap = new OfficialQuotaSnapshot { ErrorMessage = "ERR:UNKNOWN" };
+            var t = new Thread(() =>
+            {
+                try { snap = ReadOfficialQuota(); }
+                catch (Exception ex) { snap = new OfficialQuotaSnapshot { ErrorMessage = ex.Message }; }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(12000);
+            return snap;
+        }
+
+        private static bool TryInvokeButton(AutomationElement btn)
+        {
+            if (btn == null) return false;
+            try
+            {
+                object ip;
+                if (btn.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                {
+                    ((InvokePattern)ip).Invoke();
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static AutomationElement FindSettingsDialog(AutomationElement root)
+        {
+            var winCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window);
+            try
+            {
+                foreach (AutomationElement w in root.FindAll(TreeScope.Descendants, winCond))
+                {
+                    string n = (w.Current.Name ?? "").Trim();
+                    if (SettingsBtnRegex.IsMatch(n)) return w;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        // Reads Antigravity's Settings -> Usage panel purely via UIA InvokePattern (zero focus theft, zero clicks/keys).
+        private static OfficialQuotaSnapshot ReadOfficialQuota()
+        {
+            var snap = new OfficialQuotaSnapshot { FetchedAtUtc = DateTime.UtcNow };
+            Process proc = FindAntigravityProcess();
+            if (proc == null)
+            {
+                snap.ErrorMessage = "Antigravity not found";
+                return snap;
+            }
+            IntPtr hwnd = proc.MainWindowHandle;
+            if (Native.IsIconic(hwnd))
+            {
+                snap.ErrorMessage = "Antigravity is minimized";
+                return snap;
+            }
+
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+
+            bool openedByUs = false;
+            AutomationElement dlg = FindSettingsDialog(root);
+            if (dlg == null)
+            {
+                AutomationElement settingsBtn = null;
+                try
+                {
+                    foreach (AutomationElement b in root.FindAll(TreeScope.Descendants, btnCond))
+                    {
+                        string bn = (b.Current.Name ?? "").Trim();
+                        if (SettingsBtnRegex.IsMatch(bn))
+                        {
+                            settingsBtn = b;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+
+                if (settingsBtn == null || !TryInvokeButton(settingsBtn))
+                {
+                    snap.ErrorMessage = "Settings button not found";
+                    return snap;
+                }
+                openedByUs = true;
+
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 1500 && dlg == null)
+                {
+                    Thread.Sleep(70);
+                    dlg = FindSettingsDialog(root);
+                }
+                if (dlg == null)
+                {
+                    snap.ErrorMessage = "Settings dialog did not open";
+                    return snap;
+                }
+            }
+
+            try
+            {
+                // Invoke Usage nav tab inside Settings dialog
+                AutomationElement usageBtn = null;
+                foreach (AutomationElement b in dlg.FindAll(TreeScope.Descendants, btnCond))
+                {
+                    string bn = (b.Current.Name ?? "").Trim();
+                    if (UsageTabBtnRegex.IsMatch(bn))
+                    {
+                        usageBtn = b;
+                        break;
+                    }
+                }
+                if (usageBtn == null || !TryInvokeButton(usageBtn))
+                {
+                    snap.ErrorMessage = "Usage tab not found";
+                    return snap;
+                }
+
+                // Wait briefly for Usage text nodes (including %) to render
+                Rect dlgRect = Rect.Empty;
+                try { dlgRect = dlg.Current.BoundingRectangle; } catch { }
+                double rightMinX = (!dlgRect.IsEmpty && dlgRect.Width > 200) ? (dlgRect.X + dlgRect.Width * 0.25) : 0;
+
+                var txtCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+                var cr = new CacheRequest();
+                cr.Add(AutomationElement.NameProperty);
+                cr.Add(AutomationElement.BoundingRectangleProperty);
+                cr.TreeScope = TreeScope.Element;
+
+                var items = new List<KeyValuePair<Rect, string>>();
+                var waitSw = Stopwatch.StartNew();
+                while (waitSw.ElapsedMilliseconds < 2200)
+                {
+                    Thread.Sleep(140);
+                    items.Clear();
+                    bool sawPct = false;
+                    try
+                    {
+                        using (cr.Activate())
+                        {
+                            foreach (AutomationElement el in dlg.FindAll(TreeScope.Descendants, txtCond))
+                            {
+                                string txt = (el.Cached.Name ?? "").Trim();
+                                if (txt.Length == 0) continue;
+                                Rect r = el.Cached.BoundingRectangle;
+                                if (r.IsEmpty || r.X < rightMinX) continue;
+                                items.Add(new KeyValuePair<Rect, string>(r, txt));
+                                if (QuotaPctRegex.IsMatch(txt)) sawPct = true;
+                            }
+                        }
+                    }
+                    catch { }
+                    if (sawPct) break;
+                }
+
+                items.Sort((a, b) =>
+                {
+                    int cy = a.Key.Y.CompareTo(b.Key.Y);
+                    return cy != 0 ? cy : a.Key.X.CompareTo(b.Key.X);
+                });
+
+                DateTime nowUtc = DateTime.UtcNow;
+                snap.FetchedAtUtc = nowUtc;
+                OfficialPoolQuota curPool = null;
+                PoolQuotaLimit curLimit = null;
+
+                foreach (var kv in items)
+                {
+                    string txt = kv.Value;
+
+                    Match pm = PlanNameRegex.Match(txt);
+                    if (pm.Success && string.IsNullOrEmpty(snap.PlanName))
+                    {
+                        snap.PlanName = pm.Groups[1].Value.Trim();
+                        continue;
+                    }
+
+                    if (PoolGeminiRegex.IsMatch(txt) && txt.Length < 40)
+                    {
+                        curPool = snap.Gemini;
+                        curLimit = null;
+                        continue;
+                    }
+                    if (PoolClaudeRegex.IsMatch(txt) && txt.Length < 48)
+                    {
+                        curPool = snap.ClaudeGpt;
+                        curLimit = null;
+                        continue;
+                    }
+
+                    if (curPool == null) continue;
+
+                    bool isResetLine = ResetSentenceRegex.IsMatch(txt);
+                    if (!isResetLine && LimitWeeklyRegex.IsMatch(txt) && txt.Length < 40)
+                    {
+                        curLimit = curPool.Weekly;
+                        continue;
+                    }
+                    if (!isResetLine && Limit5hRegex.IsMatch(txt) && txt.Length < 40)
+                    {
+                        curLimit = curPool.Win5h;
+                        continue;
+                    }
+
+                    if (curLimit == null) continue;
+
+                    Match pctM = QuotaPctRegex.Match(txt);
+                    if (pctM.Success)
+                    {
+                        double pctVal;
+                        if (double.TryParse(pctM.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out pctVal))
+                        {
+                            curLimit.HasData = true;
+                            curLimit.RemainingPct = Math.Max(0.0, Math.Min(100.0, pctVal));
+                        }
+                        continue;
+                    }
+
+                    if (isResetLine)
+                    {
+                        Match sliceM = ResetSpanSliceRegex.Match(txt);
+                        string durTxt = sliceM.Success ? sliceM.Groups[1].Value : txt;
+                        int days = 0, hrs = 0, mins = 0;
+                        Match dm = ResetDaysRegex.Match(durTxt);
+                        Match hm = ResetHoursRegex.Match(durTxt);
+                        Match mm = ResetMinsRegex.Match(durTxt);
+                        if (dm.Success) int.TryParse(dm.Groups[1].Value, out days);
+                        if (hm.Success) int.TryParse(hm.Groups[1].Value, out hrs);
+                        if (mm.Success) int.TryParse(mm.Groups[1].Value, out mins);
+                        int totalMins = days * 1440 + hrs * 60 + mins;
+                        if (totalMins > 0)
+                            curLimit.ResetsAtUtc = nowUtc.AddMinutes(totalMins);
+                    }
+                }
+
+                if (!snap.HasAnyData)
+                    snap.ErrorMessage = "No quota percentages parsed";
+            }
+            finally
+            {
+                if (openedByUs && dlg != null)
+                {
+                    bool closed = false;
+                    try
+                    {
+                        foreach (AutomationElement b in dlg.FindAll(TreeScope.Descendants, btnCond))
+                        {
+                            string bn = (b.Current.Name ?? "").Trim();
+                            if (CloseDlgBtnRegex.IsMatch(bn) && TryInvokeButton(b))
+                            {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                    if (!closed)
+                    {
+                        try
+                        {
+                            object wp;
+                            if (dlg.TryGetCurrentPattern(WindowPattern.Pattern, out wp))
+                                ((WindowPattern)wp).Close();
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            return snap;
+        }
     }
 }

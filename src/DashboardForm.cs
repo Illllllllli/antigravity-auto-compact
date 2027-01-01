@@ -18,7 +18,8 @@ namespace AntigravityAutoCompact
         public Func<string> GetLastScan;
         public Func<List<ThreadSnapshot>> GetThreads;
         public Func<UsageSummarySnapshot> GetUsageSummary;
-        public Func<UsageSummarySnapshot> RefreshUsageNow;
+        public Func<bool> IsSyncingQuota;
+        public Action<Action<OfficialQuotaSnapshot>> SyncOfficialQuota;
         public Action RequestRefresh;
         public Func<bool> IsAutoStart;
         public Action ToggleAutoStart;
@@ -29,208 +30,6 @@ namespace AntigravityAutoCompact
         public Func<bool> IsCheckingUpdate;
         public Func<string> GetAvailableUpdateVer;
         public Action ExitApp;
-    }
-
-    internal sealed class QuotaCalibrateForm : Form
-    {
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-        private readonly TextBox _tb5h;
-        private readonly TextBox _tb7d;
-        public double? Pct5h { get; private set; }
-        public double? Pct7d { get; private set; }
-        public bool ResetRequested { get; private set; }
-
-        public QuotaCalibrateForm(string lang, string fontName, float scale, UsageSummarySnapshot snap)
-        {
-            Func<string, string, string, string> T = (cn, tw, en) =>
-                lang == "zh-CN" ? cn : (lang == "zh-TW" ? tw : en);
-
-            Text = T("校准 5h / 周额度上限", "校準 5h / 週額度上限", "Calibrate 5h / Weekly Quota");
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent;
-            TopMost = true;
-            BackColor = Color.FromArgb(26, 27, 40);
-            ForeColor = Color.FromArgb(224, 230, 248);
-            Font = new Font(fontName, 9f);
-            ClientSize = new Size((int)(360 * scale), (int)(264 * scale));
-
-            int pad = (int)(16 * scale);
-            int w = ClientSize.Width - pad * 2;
-
-            var lblHint = new Label
-            {
-                Left = pad,
-                Top = (int)(12 * scale),
-                Width = w,
-                Height = (int)(36 * scale),
-                ForeColor = Color.FromArgb(166, 173, 200),
-                Font = new Font(fontName, 8.2f),
-                Text = T(
-                    "填入当前已用百分比，程序用本机近 5h / 7天加权消耗反推你的额度上限（留空则不改该项）：",
-                    "填入目前使用百分比，程式會用本機近 5h / 7天加權消耗反推額度上限（留空不變更）：",
-                    "Enter current used % to infer your 5h / 7d quota cap from local weighted usage (blank = keep):")
-            };
-            Controls.Add(lblHint);
-
-            // 5h row
-            string cur5hInfo = snap != null && snap.Win5h.EstQuotaPct >= 0
-                ? string.Format(CultureInfo.InvariantCulture, " ({0} {1:F0}%)", T("当前估", "目前估", "est"), snap.Win5h.EstQuotaPct)
-                : "";
-            var lbl5h = new Label
-            {
-                Left = pad,
-                Top = (int)(54 * scale),
-                Width = w,
-                Height = (int)(18 * scale),
-                ForeColor = Color.FromArgb(137, 180, 250),
-                Font = new Font(fontName, 8.5f, FontStyle.Bold),
-                Text = T("近 5h 额度当前已用 (%)", "近 5h 額度目前已用 (%)", "5h Quota Currently Used (%)") + cur5hInfo
-            };
-            Controls.Add(lbl5h);
-
-            _tb5h = new TextBox
-            {
-                Left = pad,
-                Top = (int)(75 * scale),
-                Width = (int)(86 * scale),
-                BackColor = Color.FromArgb(36, 38, 56),
-                ForeColor = Color.FromArgb(236, 239, 244),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            Controls.Add(_tb5h);
-
-            AddQuickButtons(pad + (int)(94 * scale), (int)(74 * scale), scale, fontName, _tb5h, new[] { 25, 50, 80, 100 });
-
-            // 7d row
-            string cur7dInfo = snap != null && snap.Win7d.EstQuotaPct >= 0
-                ? string.Format(CultureInfo.InvariantCulture, " ({0} {1:F0}%)", T("当前估", "目前估", "est"), snap.Win7d.EstQuotaPct)
-                : "";
-            var lbl7d = new Label
-            {
-                Left = pad,
-                Top = (int)(116 * scale),
-                Width = w,
-                Height = (int)(18 * scale),
-                ForeColor = Color.FromArgb(203, 166, 247),
-                Font = new Font(fontName, 8.5f, FontStyle.Bold),
-                Text = T("周 (7天) 额度当前已用 (%)", "週 (7天) 額度目前已用 (%)", "Weekly (7d) Quota Currently Used (%)") + cur7dInfo
-            };
-            Controls.Add(lbl7d);
-
-            _tb7d = new TextBox
-            {
-                Left = pad,
-                Top = (int)(137 * scale),
-                Width = (int)(86 * scale),
-                BackColor = Color.FromArgb(36, 38, 56),
-                ForeColor = Color.FromArgb(236, 239, 244),
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            Controls.Add(_tb7d);
-
-            AddQuickButtons(pad + (int)(94 * scale), (int)(136 * scale), scale, fontName, _tb7d, new[] { 20, 50, 80, 100 });
-
-            var lblNote = new Label
-            {
-                Left = pad,
-                Top = (int)(172 * scale),
-                Width = w,
-                Height = (int)(32 * scale),
-                ForeColor = Color.FromArgb(127, 132, 156),
-                Font = new Font(fontName, 7.6f),
-                Text = T(
-                    "提示：撞到 5h 限额时点「100%」最准；已校准后再填会自动平滑修正。",
-                    "提示：撞到 5h 限額時點「100%」最準；已校準後再填會自動平滑修正。",
-                    "Tip: Clicking 100% right when rate-limited is most accurate; repeat entries smooth over time.")
-            };
-            Controls.Add(lblNote);
-
-            int btnY = (int)(214 * scale);
-            int btnH = (int)(32 * scale);
-
-            var btnReset = MakeBtn(T("重置校准", "重置校準", "Reset"), pad, btnY, (int)(88 * scale), btnH,
-                Color.FromArgb(44, 36, 48), Color.FromArgb(243, 139, 168), fontName);
-            btnReset.Click += (s, e) => { ResetRequested = true; DialogResult = DialogResult.OK; Close(); };
-            Controls.Add(btnReset);
-
-            var btnCancel = MakeBtn(T("取消", "取消", "Cancel"), ClientSize.Width - pad - (int)(172 * scale), btnY, (int)(78 * scale), btnH,
-                Color.FromArgb(42, 44, 62), Color.FromArgb(205, 214, 244), fontName);
-            btnCancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
-            Controls.Add(btnCancel);
-
-            var btnOk = MakeBtn(T("保存校准", "儲存校準", "Save"), ClientSize.Width - pad - (int)(86 * scale), btnY, (int)(86 * scale), btnH,
-                Color.FromArgb(166, 227, 161), Color.FromArgb(17, 17, 27), fontName);
-            btnOk.Font = new Font(fontName, 8.6f, FontStyle.Bold);
-            btnOk.Click += (s, e) =>
-            {
-                double v5, v7;
-                if (!string.IsNullOrEmpty(_tb5h.Text.Trim()) &&
-                    double.TryParse(_tb5h.Text.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out v5) &&
-                    v5 > 0 && v5 <= 500)
-                    Pct5h = v5;
-                if (!string.IsNullOrEmpty(_tb7d.Text.Trim()) &&
-                    double.TryParse(_tb7d.Text.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out v7) &&
-                    v7 > 0 && v7 <= 500)
-                    Pct7d = v7;
-                DialogResult = DialogResult.OK;
-                Close();
-            };
-            Controls.Add(btnOk);
-
-            AcceptButton = btnOk;
-            CancelButton = btnCancel;
-
-            Load += (s, e) =>
-            {
-                try
-                {
-                    int dark = 1;
-                    DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
-                }
-                catch { }
-            };
-        }
-
-        private void AddQuickButtons(int x, int y, float scale, string fontName, TextBox target, int[] values)
-        {
-            int curX = x;
-            int bw = (int)(54 * scale);
-            int bh = (int)(24 * scale);
-            int gap = (int)(4 * scale);
-            foreach (int val in values)
-            {
-                int captured = val;
-                var b = MakeBtn(val + "%", curX, y, bw, bh, Color.FromArgb(40, 42, 60), Color.FromArgb(186, 194, 222), fontName);
-                b.Font = new Font(fontName, 7.6f);
-                b.Click += (s, e) => { target.Text = captured.ToString(CultureInfo.InvariantCulture); };
-                Controls.Add(b);
-                curX += bw + gap;
-            }
-        }
-
-        private static Button MakeBtn(string text, int x, int y, int w, int h, Color bg, Color fg, string fontName)
-        {
-            var b = new Button
-            {
-                Text = text,
-                Left = x,
-                Top = y,
-                Width = w,
-                Height = h,
-                FlatStyle = FlatStyle.Flat,
-                BackColor = bg,
-                ForeColor = fg,
-                Font = new Font(fontName, 8.4f),
-                Cursor = Cursors.Hand
-            };
-            b.FlatAppearance.BorderColor = Color.FromArgb(72, 75, 98);
-            b.FlatAppearance.BorderSize = 1;
-            return b;
-        }
     }
 
     internal sealed class DashboardForm : Form
@@ -249,12 +48,14 @@ namespace AntigravityAutoCompact
         private readonly System.Windows.Forms.Timer _refreshTimer;
 
         private AppConfig _cfg;
-        private int _activeTab; // 0 = Monitor, 1 = Usage & Quota
-        private int _usageWindow; // 0 = 5h, 1 = 7d (Weekly), 2 = Today
+        private int _activeTab;    // 0 = Monitor, 1 = Usage & Quota
+        private int _usagePool;    // 0 = Gemini, 1 = Claude & GPT
+        private int _usageSort;    // 0 = 5h, 1 = Weekly
         private int _scrollOffset;
         private int _maxScroll;
         private Point _mousePos = new Point(-999, -999);
         private bool _closing;
+        private string _syncErrorHint = "";
         public bool SuppressDeactivate;
 
         private UsageSummarySnapshot _usageSnap = new UsageSummarySnapshot();
@@ -268,10 +69,13 @@ namespace AntigravityAutoCompact
         private RectangleF _rcTabUsage;
         private RectangleF _rcThreshCard;
         private RectangleF _rcAutoStartCard;
+        private RectangleF _rcPoolGemini;
+        private RectangleF _rcPoolClaude;
+        private RectangleF _rcSyncQuotaBtn;
         private RectangleF _rcUsageCard5h;
         private RectangleF _rcUsageCard7d;
-        private readonly RectangleF[] _rcWinPills = new RectangleF[3];
-        private RectangleF _rcCalibrateBtn;
+        private RectangleF _rcSort5h;
+        private RectangleF _rcSort7d;
         private RectangleF _rcListArea;
         private readonly RectangleF[] _rcFooter = new RectangleF[5];
 
@@ -333,8 +137,8 @@ namespace AntigravityAutoCompact
             using (Graphics g = CreateGraphics())
                 _scale = Math.Max(1.0f, g.DpiX / 96.0f);
 
-            int w = (int)(436 * _scale);
-            int h = (int)(576 * _scale);
+            int w = (int)(440 * _scale);
+            int h = (int)(592 * _scale);
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -441,27 +245,29 @@ namespace AntigravityAutoCompact
             _rcThreshCard = new RectangleF(pad, cardY, cardW, cardH);
             _rcAutoStartCard = new RectangleF(pad + cardW + cardGap, cardY, cardW, cardH);
 
-            // Usage tab summary cards (slightly taller for 2 lines of metrics)
-            float uCardH = 56f * s;
-            _rcUsageCard5h = new RectangleF(pad, cardY, cardW, uCardH);
-            _rcUsageCard7d = new RectangleF(pad + cardW + cardGap, cardY, cardW, uCardH);
+            // Usage tab: pool switcher + sync official quota button
+            float poolY = 104f * s;
+            float poolH = 24f * s;
+            _rcPoolGemini = new RectangleF(pad, poolY, 72f * s, poolH);
+            _rcPoolClaude = new RectangleF(pad + 78f * s, poolY, 96f * s, poolH);
+            float syncW = 128f * s;
+            _rcSyncQuotaBtn = new RectangleF(Width - pad - syncW, poolY, syncW, poolH);
 
-            // Usage tab window selector + calibrate pill row
-            float ctrlY = 168f * s;
-            float ctrlH = 24f * s;
-            float pGap = 6f * s;
-            float pW0 = 46f * s;
-            float pW1 = 66f * s;
-            float pW2 = 52f * s;
-            _rcWinPills[0] = new RectangleF(pad, ctrlY, pW0, ctrlH);
-            _rcWinPills[1] = new RectangleF(pad + pW0 + pGap, ctrlY, pW1, ctrlH);
-            _rcWinPills[2] = new RectangleF(pad + pW0 + pW1 + pGap * 2f, ctrlY, pW2, ctrlH);
-            float calW = 108f * s;
-            _rcCalibrateBtn = new RectangleF(Width - pad - calW, ctrlY, calW, ctrlH);
+            // Usage tab: 2 official quota summary cards (5h + Weekly)
+            float uCardY = 135f * s;
+            float uCardH = 62f * s;
+            _rcUsageCard5h = new RectangleF(pad, uCardY, cardW, uCardH);
+            _rcUsageCard7d = new RectangleF(pad + cardW + cardGap, uCardY, cardW, uCardH);
+
+            // Usage tab: sort pills row
+            float sortY = 204f * s;
+            float sortH = 22f * s;
+            _rcSort5h = new RectangleF(pad, sortY, 68f * s, sortH);
+            _rcSort7d = new RectangleF(pad + 74f * s, sortY, 68f * s, sortH);
 
             float footerH = 46f * s;
             float listBottom = Height - footerH - 8f * s;
-            float listTop = (_activeTab == 0) ? (180f * s) : (200f * s);
+            float listTop = (_activeTab == 0) ? (180f * s) : (232f * s);
             _rcListArea = new RectangleF(pad, listTop, innerW, Math.Max(80f * s, listBottom - listTop));
 
             float fBtnY = Height - footerH + 7f * s;
@@ -472,19 +278,21 @@ namespace AntigravityAutoCompact
                 _rcFooter[i] = new RectangleF(pad + i * (fBtnW + fGap), fBtnY, fBtnW, fBtnH);
         }
 
+        private PoolUsageSummary GetActivePoolSummary()
+        {
+            if (_usageSnap == null) return new PoolUsageSummary();
+            return _usagePool == 1 ? _usageSnap.ClaudeGpt : _usageSnap.Gemini;
+        }
+
         private void ReloadData()
         {
             _cfg = AppConfig.Load();
             ComputeStaticLayout();
 
             if (_activeTab == 0)
-            {
                 ReloadMonitorList();
-            }
             else
-            {
                 ReloadUsageList();
-            }
         }
 
         private void ReloadMonitorList()
@@ -564,22 +372,22 @@ namespace AntigravityAutoCompact
         private void ReloadUsageList()
         {
             _usageSnap = (_cb.GetUsageSummary != null ? _cb.GetUsageSummary() : null) ?? new UsageSummarySnapshot();
+            var pool = GetActivePoolSummary();
             _usageRows.Clear();
-            if (_usageSnap.Threads != null)
+            if (pool.Threads != null)
             {
-                foreach (var it in _usageSnap.Threads)
+                foreach (var it in pool.Threads)
                 {
-                    if (_usageWindow == 0 && it.Turns5h <= 0) continue;
-                    if (_usageWindow == 2 && it.TurnsToday <= 0) continue;
-                    if (_usageWindow == 1 && it.Turns7d <= 0) continue;
+                    if (_usageSort == 0 && it.Turns5h <= 0) continue;
+                    if (_usageSort == 1 && it.Turns7d <= 0) continue;
                     _usageRows.Add(it);
                 }
             }
 
             _usageRows.Sort((a, b) =>
             {
-                double qa = _usageWindow == 0 ? a.Qu5h : (_usageWindow == 1 ? a.Qu7d : a.QuToday);
-                double qb = _usageWindow == 0 ? b.Qu5h : (_usageWindow == 1 ? b.Qu7d : b.QuToday);
+                double qa = _usageSort == 0 ? a.Qu5h : a.Qu7d;
+                double qb = _usageSort == 0 ? b.Qu5h : b.Qu7d;
                 return qb.CompareTo(qa);
             });
 
@@ -591,41 +399,31 @@ namespace AntigravityAutoCompact
             if (_scrollOffset < 0) _scrollOffset = 0;
         }
 
-        private void OpenCalibrationDialog()
+        private void TriggerSyncOfficialQuota()
         {
+            if (_cb.SyncOfficialQuota == null) return;
+            if (_cb.IsSyncingQuota != null && _cb.IsSyncingQuota()) return;
+            _syncErrorHint = "";
             SuppressDeactivate = true;
-            try
-            {
-                UsageSummarySnapshot snap = (_cb.RefreshUsageNow != null ? _cb.RefreshUsageNow() : _usageSnap) ?? _usageSnap;
-                using (var dlg = new QuotaCalibrateForm(_lang, _fontName, _scale, snap))
-                {
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
-                    {
-                        if (dlg.ResetRequested)
-                        {
-                            AppConfig.ResetQuotaCalibration();
-                        }
-                        else
-                        {
-                            if (dlg.Pct5h.HasValue && snap.Win5h.WeightedQu > 0)
-                                AppConfig.CalibrateQuota(true, snap.Win5h.WeightedQu, dlg.Pct5h.Value);
-                            if (dlg.Pct7d.HasValue && snap.Win7d.WeightedQu > 0)
-                                AppConfig.CalibrateQuota(false, snap.Win7d.WeightedQu, dlg.Pct7d.Value);
-                        }
-                        if (_cb.RefreshUsageNow != null) _cb.RefreshUsageNow();
-                        ReloadData();
-                    }
-                }
-            }
-            finally
+            Invalidate();
+            _cb.SyncOfficialQuota(res =>
             {
                 SuppressDeactivate = false;
-                if (!IsDisposed)
+                if (IsDisposed) return;
+                if (res == null || !res.HasAnyData)
                 {
-                    Activate();
-                    Invalidate();
+                    _syncErrorHint = (res != null && !string.IsNullOrEmpty(res.ErrorMessage))
+                        ? res.ErrorMessage
+                        : T("未能读取用量", "未能讀取用量", "Sync failed");
                 }
-            }
+                else
+                {
+                    _syncErrorHint = "";
+                }
+                ReloadData();
+                Activate();
+                Invalidate();
+            });
         }
 
         private void OpenGlobalPicker()
@@ -740,14 +538,13 @@ namespace AntigravityAutoCompact
                 }
                 else if (!hand && _activeTab == 1)
                 {
-                    hand = _rcCalibrateBtn.Contains(_mousePos) ||
+                    hand = _rcPoolGemini.Contains(_mousePos) ||
+                           _rcPoolClaude.Contains(_mousePos) ||
+                           _rcSyncQuotaBtn.Contains(_mousePos) ||
                            _rcUsageCard5h.Contains(_mousePos) ||
-                           _rcUsageCard7d.Contains(_mousePos);
-                    if (!hand)
-                    {
-                        for (int i = 0; i < 3; i++)
-                            if (_rcWinPills[i].Contains(_mousePos)) { hand = true; break; }
-                    }
+                           _rcUsageCard7d.Contains(_mousePos) ||
+                           _rcSort5h.Contains(_mousePos) ||
+                           _rcSort7d.Contains(_mousePos);
                 }
 
                 if (!hand)
@@ -867,33 +664,38 @@ namespace AntigravityAutoCompact
             }
             else
             {
-                if (_rcCalibrateBtn.Contains(pt)) { OpenCalibrationDialog(); return; }
-                if (_rcUsageCard5h.Contains(pt))
+                if (_rcSyncQuotaBtn.Contains(pt)) { TriggerSyncOfficialQuota(); return; }
+                if (_rcPoolGemini.Contains(pt) && _usagePool != 0)
                 {
-                    _usageWindow = 0;
+                    _usagePool = 0;
                     _scrollOffset = 0;
                     ReloadData();
                     Invalidate();
                     return;
                 }
-                if (_rcUsageCard7d.Contains(pt))
+                if (_rcPoolClaude.Contains(pt) && _usagePool != 1)
                 {
-                    _usageWindow = 1;
+                    _usagePool = 1;
                     _scrollOffset = 0;
                     ReloadData();
                     Invalidate();
                     return;
                 }
-                for (int i = 0; i < 3; i++)
+                if (_rcUsageCard5h.Contains(pt) || _rcSort5h.Contains(pt))
                 {
-                    if (_rcWinPills[i].Contains(pt))
-                    {
-                        _usageWindow = i;
-                        _scrollOffset = 0;
-                        ReloadData();
-                        Invalidate();
-                        return;
-                    }
+                    _usageSort = 0;
+                    _scrollOffset = 0;
+                    ReloadData();
+                    Invalidate();
+                    return;
+                }
+                if (_rcUsageCard7d.Contains(pt) || _rcSort7d.Contains(pt))
+                {
+                    _usageSort = 1;
+                    _scrollOffset = 0;
+                    ReloadData();
+                    Invalidate();
+                    return;
                 }
             }
         }
@@ -942,9 +744,21 @@ namespace AntigravityAutoCompact
             }
         }
 
-        private void DrawUsageSummaryCard(Graphics g, RectangleF rc, string title, string mainVal, string subVal, Color accent, bool selected)
+        private static Color RemainingColor(double remPct, Color fallback)
         {
+            if (remPct < 0) return fallback;
+            if (remPct <= 15.0) return Color.FromArgb(243, 139, 168);
+            if (remPct <= 35.0) return Color.FromArgb(249, 226, 175);
+            return Color.FromArgb(166, 227, 161);
+        }
+
+        private void DrawQuotaCard(Graphics g, RectangleF rc, string title, UsageWindowTotals win, Color fallbackAccent, bool selected)
+        {
+            float s = _scale;
             bool hov = rc.Contains(_mousePos);
+            bool validOff = win.HasOfficialQuota && !win.OfficialExpired;
+            Color accent = validOff ? RemainingColor(win.OfficialRemainingPct, fallbackAccent) : fallbackAccent;
+
             Color bg = hov ? Color.FromArgb(44, 46, 66)
                      : selected ? Color.FromArgb(36, 39, 58)
                      : Color.FromArgb(29, 30, 44);
@@ -952,7 +766,7 @@ namespace AntigravityAutoCompact
                          : hov ? Color.FromArgb(100, accent)
                          : Color.FromArgb(52, 55, 76);
 
-            using (var p = RoundedRect(rc, 8f * _scale))
+            using (var p = RoundedRect(rc, 8f * s))
             using (var b = new SolidBrush(bg))
             using (var pen = new Pen(border, selected ? 1.3f : 1f))
             {
@@ -960,27 +774,52 @@ namespace AntigravityAutoCompact
                 g.DrawPath(pen, p);
             }
 
-            float px = 10f * _scale;
-            using (var fLbl = new Font(_fontName, 7.6f))
-            using (var fVal = new Font(_fontName, 9.0f, FontStyle.Bold))
-            using (var fSub = new Font(_fontName, 7.2f))
-            using (var bLbl = new SolidBrush(Color.FromArgb(147, 153, 178)))
-            using (var bVal = new SolidBrush(accent))
-            using (var bSub = new SolidBrush(Color.FromArgb(135, 141, 166)))
-            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-            {
-                g.DrawString(title, fLbl, bLbl, new RectangleF(rc.X + px, rc.Y + 5f * _scale, rc.Width - 2f * px, 14f * _scale), sf);
-                g.DrawString(mainVal, fVal, bVal, new RectangleF(rc.X + px, rc.Y + 20f * _scale, rc.Width - 2f * px, 18f * _scale), sf);
-                g.DrawString(subVal, fSub, bSub, new RectangleF(rc.X + px, rc.Y + 38f * _scale, rc.Width - 2f * px, 14f * _scale), sf);
-            }
-        }
+            float px = 10f * s;
+            string topRight = validOff
+                ? string.Format(CultureInfo.InvariantCulture, "{0} {1:F0}%", T("剩余", "剩餘", "Left"), win.OfficialRemainingPct)
+                : (win.OfficialExpired ? T("已过期", "已過期", "Expired") : T("未同步", "未同步", "Unsynced"));
 
-        private static Color QuotaColor(double pct, Color fallback)
-        {
-            if (pct < 0) return fallback;
-            if (pct >= 90.0) return Color.FromArgb(243, 139, 168);
-            if (pct >= 70.0) return Color.FromArgb(249, 226, 175);
-            return Color.FromArgb(166, 227, 161);
+            string mainLine;
+            string subLine;
+            if (validOff)
+            {
+                string rst = TokenStatsStore.FormatResetRemaining(win.ResetsAtUtc, _lang);
+                mainLine = string.IsNullOrEmpty(rst)
+                    ? string.Format(CultureInfo.InvariantCulture, "{0} {1:F0}%", T("已用", "已用", "Used"), win.OfficialUsedPct)
+                    : string.Format(CultureInfo.InvariantCulture, "{0} {1:F0}% · {2}{3}",
+                        T("已用", "已用", "Used"), win.OfficialUsedPct, rst, T("重置", "重置", ""));
+                subLine = string.Format("{0} {1} · {2} {3} · {4:F0}%{5}",
+                    T("入", "入", "I:"), TokenStatsStore.FormatTokensShort(win.InputTokens),
+                    T("出", "出", "O:"), TokenStatsStore.FormatTokensShort(win.OutputTokens),
+                    win.CacheHitRate, T("命中", "命中", "hit"));
+            }
+            else
+            {
+                mainLine = string.Format("{0} {1} · {2} {3}",
+                    T("入", "入", "I:"), TokenStatsStore.FormatTokensShort(win.InputTokens),
+                    T("出", "出", "O:"), TokenStatsStore.FormatTokensShort(win.OutputTokens));
+                subLine = string.Format("{0} {1} ({2:F0}%) · {3}{4}",
+                    T("缓", "快", "C:"), TokenStatsStore.FormatTokensShort(win.CacheReadTokens),
+                    win.CacheHitRate, win.Turns, T("轮", "輪", "t"));
+            }
+
+            using (var fLbl = new Font(_fontName, 7.6f))
+            using (var fBadge = new Font(_fontName, 7.5f, FontStyle.Bold))
+            using (var fVal = new Font(_fontName, 8.8f, FontStyle.Bold))
+            using (var fSub = new Font(_fontName, 7.1f))
+            using (var bLbl = new SolidBrush(Color.FromArgb(147, 153, 178)))
+            using (var bBadge = new SolidBrush(validOff ? accent : Color.FromArgb(127, 132, 156)))
+            using (var bVal = new SolidBrush(validOff ? Color.FromArgb(236, 239, 244) : accent))
+            using (var bSub = new SolidBrush(Color.FromArgb(135, 141, 166)))
+            using (var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var sfR = new StringFormat { Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                float halfW = (rc.Width - 2f * px) * 0.52f;
+                g.DrawString(title, fLbl, bLbl, new RectangleF(rc.X + px, rc.Y + 6f * s, halfW, 14f * s), sfL);
+                g.DrawString(topRight, fBadge, bBadge, new RectangleF(rc.X + px + halfW, rc.Y + 6f * s, rc.Width - 2f * px - halfW, 14f * s), sfR);
+                g.DrawString(mainLine, fVal, bVal, new RectangleF(rc.X + px, rc.Y + 23f * s, rc.Width - 2f * px, 18f * s), sfL);
+                g.DrawString(subLine, fSub, bSub, new RectangleF(rc.X + px, rc.Y + 42f * s, rc.Width - 2f * px, 14f * s), sfL);
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1082,13 +921,9 @@ namespace AntigravityAutoCompact
 
             // 4. Tab content
             if (_activeTab == 0)
-            {
                 PaintMonitorTab(g, s, pad, blueAccent, mauveAccent);
-            }
             else
-            {
                 PaintUsageTab(g, s, pad, blueAccent, mauveAccent);
-            }
 
             // 5. Footer action bar
             bool checkingUpd = _cb.IsCheckingUpdate != null && _cb.IsCheckingUpdate();
@@ -1186,6 +1021,22 @@ namespace AntigravityAutoCompact
             using (var tb = new SolidBrush(active ? accent : (hov ? Color.FromArgb(215, 222, 244) : Color.FromArgb(147, 153, 178))))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 g.DrawString(label, f, tb, rc, sf);
+        }
+
+        private void DrawSmallPill(Graphics g, RectangleF rc, string label, bool selected, Color accent)
+        {
+            bool hov = rc.Contains(_mousePos);
+            using (var pp = RoundedRect(rc, 6f * _scale))
+            using (var pb = new SolidBrush(selected ? Color.FromArgb(50, accent) : (hov ? Color.FromArgb(40, 42, 60) : Color.FromArgb(29, 30, 44))))
+            using (var ppen = new Pen(selected ? Color.FromArgb(145, accent) : Color.FromArgb(52, 55, 76), 1f))
+            using (var pf = new Font(_fontName, 7.6f, selected ? FontStyle.Bold : FontStyle.Regular))
+            using (var pt = new SolidBrush(selected ? accent : (hov ? Color.FromArgb(220, 226, 244) : Color.FromArgb(166, 173, 200))))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.FillPath(pb, pp);
+                g.DrawPath(ppen, pp);
+                g.DrawString(label, pf, pt, rc, sf);
+            }
         }
 
         private void PaintMonitorTab(Graphics g, float s, float pad, Color blueAccent, Color mauveAccent)
@@ -1355,90 +1206,69 @@ namespace AntigravityAutoCompact
 
         private void PaintUsageTab(Graphics g, float s, float pad, Color blueAccent, Color mauveAccent)
         {
-            var w5 = _usageSnap.Win5h;
-            var w7 = _usageSnap.Win7d;
+            var pool = GetActivePoolSummary();
 
-            string main5 = w5.EstQuotaPct >= 0
-                ? string.Format(CultureInfo.InvariantCulture, "≈ {0:F1}% {1}", w5.EstQuotaPct, T("额度", "額度", "quota"))
-                : string.Format("{0} {1} · {2} {3}",
-                    T("入", "入", "In"), TokenStatsStore.FormatTokensShort(w5.InputTokens),
-                    T("出", "出", "Out"), TokenStatsStore.FormatTokensShort(w5.OutputTokens));
-            string sub5 = w5.EstQuotaPct >= 0
-                ? string.Format("{0} {1} · {2} {3} · {4} {5:F0}%",
-                    T("入", "入", "In"), TokenStatsStore.FormatTokensShort(w5.InputTokens),
-                    T("出", "出", "Out"), TokenStatsStore.FormatTokensShort(w5.OutputTokens),
-                    T("命中", "命中", "Hit"), w5.CacheHitRate)
-                : string.Format("{0} {1} ({2:F0}%) · {3} {4}",
-                    T("缓", "快取", "Cache"), TokenStatsStore.FormatTokensShort(w5.CacheReadTokens),
-                    w5.CacheHitRate, w5.Turns, T("轮", "輪", "turns"));
+            // 1. Pool switcher + One-click official quota sync button
+            DrawSmallPill(g, _rcPoolGemini, "Gemini", _usagePool == 0, blueAccent);
+            DrawSmallPill(g, _rcPoolClaude, "Claude / GPT", _usagePool == 1, mauveAccent);
 
-            string main7 = w7.EstQuotaPct >= 0
-                ? string.Format(CultureInfo.InvariantCulture, "≈ {0:F1}% {1}", w7.EstQuotaPct, T("周额", "週額", "weekly"))
-                : string.Format("{0} {1} · {2} {3}",
-                    T("入", "入", "In"), TokenStatsStore.FormatTokensShort(w7.InputTokens),
-                    T("出", "出", "Out"), TokenStatsStore.FormatTokensShort(w7.OutputTokens));
-            string sub7 = w7.EstQuotaPct >= 0
-                ? string.Format("{0} {1} · {2} {3} · {4} {5}",
-                    T("入", "入", "In"), TokenStatsStore.FormatTokensShort(w7.InputTokens),
-                    T("出", "出", "Out"), TokenStatsStore.FormatTokensShort(w7.OutputTokens),
-                    w7.Turns, T("轮", "輪", "turns"))
-                : string.Format("{0} {1} ({2:F0}%) · {3} {4}",
-                    T("缓", "快取", "Cache"), TokenStatsStore.FormatTokensShort(w7.CacheReadTokens),
-                    w7.CacheHitRate, w7.Turns, T("轮", "輪", "turns"));
+            bool syncing = _cb.IsSyncingQuota != null && _cb.IsSyncingQuota();
+            bool hasSync = _usageSnap != null && _usageSnap.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1);
+            bool hovSync = _rcSyncQuotaBtn.Contains(_mousePos);
+            Color syncCol = syncing ? Color.FromArgb(249, 226, 175)
+                          : hasSync ? Color.FromArgb(166, 227, 161)
+                          : Color.FromArgb(249, 226, 175);
+            string syncTxt = syncing
+                ? T("🔄 同步中...", "🔄 同步中...", "🔄 Syncing...")
+                : (hasSync
+                    ? T("🔄 同步官方额度", "🔄 同步官方額度", "🔄 Sync Quota")
+                    : T("⚡ 读取官方额度", "⚡ 讀取官方額度", "⚡ Read Quota"));
 
-            DrawUsageSummaryCard(g, _rcUsageCard5h,
-                T("近 5h 滚动用量", "近 5h 滾動用量", "5h Rolling Usage"),
-                main5, sub5, QuotaColor(w5.EstQuotaPct, blueAccent), _usageWindow == 0);
-
-            DrawUsageSummaryCard(g, _rcUsageCard7d,
-                T("近 7天 (周) 用量", "近 7天 (週) 用量", "7d Weekly Usage"),
-                main7, sub7, QuotaColor(w7.EstQuotaPct, mauveAccent), _usageWindow == 1);
-
-            // Window selector pills
-            string[] wLabels = new[]
-            {
-                "5h",
-                T("7天(周)", "7天(週)", "Weekly"),
-                T("今日", "今日", "Today")
-            };
-            for (int i = 0; i < 3; i++)
-            {
-                bool sel = (_usageWindow == i);
-                bool hov = _rcWinPills[i].Contains(_mousePos);
-                Color acc = i == 0 ? blueAccent : (i == 1 ? mauveAccent : Color.FromArgb(166, 227, 161));
-                using (var pp = RoundedRect(_rcWinPills[i], 6f * s))
-                using (var pb = new SolidBrush(sel ? Color.FromArgb(50, acc) : (hov ? Color.FromArgb(40, 42, 60) : Color.FromArgb(29, 30, 44))))
-                using (var ppen = new Pen(sel ? Color.FromArgb(140, acc) : Color.FromArgb(52, 55, 76), 1f))
-                using (var pf = new Font(_fontName, 7.8f, sel ? FontStyle.Bold : FontStyle.Regular))
-                using (var pt = new SolidBrush(sel ? acc : Color.FromArgb(166, 173, 200)))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                {
-                    g.FillPath(pb, pp);
-                    g.DrawPath(ppen, pp);
-                    g.DrawString(wLabels[i], pf, pt, _rcWinPills[i], sf);
-                }
-            }
-
-            // Calibrate button
-            bool hasCal = (w5.QuotaCapQu > 0 || w7.QuotaCapQu > 0);
-            bool hovCal = _rcCalibrateBtn.Contains(_mousePos);
-            Color calCol = hasCal ? Color.FromArgb(166, 227, 161) : Color.FromArgb(249, 226, 175);
-            string calTxt = hasCal
-                ? T("✓ 已校准 · 修改", "✓ 已校準 · 修改", "✓ Calibrated")
-                : T("⚙ 校准额度上限", "⚙ 校準額度上限", "⚙ Calibrate Cap");
-            using (var cp = RoundedRect(_rcCalibrateBtn, 6f * s))
-            using (var cb = new SolidBrush(Color.FromArgb(hovCal ? 56 : 28, calCol)))
-            using (var cpen = new Pen(Color.FromArgb(hovCal ? 160 : 95, calCol), 1f))
-            using (var cf = new Font(_fontName, 7.7f, FontStyle.Bold))
-            using (var ct = new SolidBrush(calCol))
+            using (var sp = RoundedRect(_rcSyncQuotaBtn, 6f * s))
+            using (var sb = new SolidBrush(Color.FromArgb(hovSync ? 56 : 28, syncCol)))
+            using (var spen = new Pen(Color.FromArgb(hovSync ? 165 : 95, syncCol), 1f))
+            using (var sfFont = new Font(_fontName, 7.6f, FontStyle.Bold))
+            using (var st = new SolidBrush(syncCol))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
-                g.FillPath(cb, cp);
-                g.DrawPath(cpen, cp);
-                g.DrawString(calTxt, cf, ct, _rcCalibrateBtn, sf);
+                g.FillPath(sb, sp);
+                g.DrawPath(spen, sp);
+                g.DrawString(syncTxt, sfFont, st, _rcSyncQuotaBtn, sf);
             }
 
-            // Scrollable per-conversation usage list
+            // 2. Two official quota cards (5h + Weekly)
+            DrawQuotaCard(g, _rcUsageCard5h, T("5h 限额", "5h 限額", "5h Limit"), pool.Win5h, blueAccent, _usageSort == 0);
+            DrawQuotaCard(g, _rcUsageCard7d, T("每周限额", "每週限額", "Weekly Limit"), pool.Win7d, mauveAccent, _usageSort == 1);
+
+            // 3. Sort pills + right-side status (plan/sync time or error)
+            DrawSmallPill(g, _rcSort5h, T("按 5h", "按 5h", "By 5h"), _usageSort == 0, blueAccent);
+            DrawSmallPill(g, _rcSort7d, T("按周额", "按週額", "By Week"), _usageSort == 1, mauveAccent);
+
+            string rightInfo;
+            Color rightCol = Color.FromArgb(135, 141, 166);
+            if (!string.IsNullOrEmpty(_syncErrorHint))
+            {
+                rightInfo = _syncErrorHint;
+                rightCol = Color.FromArgb(243, 139, 168);
+            }
+            else if (hasSync)
+            {
+                string planPart = !string.IsNullOrEmpty(_usageSnap.PlanName) ? (_usageSnap.PlanName + " · ") : "";
+                rightInfo = planPart + _usageSnap.OfficialFetchedAtUtc.ToLocalTime().ToString("HH:mm") + T(" 同步", " 同步", " synced");
+            }
+            else
+            {
+                rightInfo = T("点右上角直接读取 Antigravity 额度", "點右上角直接讀取 Antigravity 額度", "Click Read Quota to sync from Antigravity");
+            }
+
+            float infoX = _rcSort7d.Right + 8f * s;
+            float infoW = Width - pad - infoX;
+            using (var fInfo = new Font(_fontName, 7.2f))
+            using (var bInfo = new SolidBrush(rightCol))
+            using (var sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(rightInfo, fInfo, bInfo, new RectangleF(infoX, _rcSort5h.Y, Math.Max(40f * s, infoW), _rcSort5h.Height), sfR);
+
+            // 4. Scrollable per-conversation breakdown
             using (var listBg = RoundedRect(_rcListArea, 10f * s))
             using (var lb = new SolidBrush(Color.FromArgb(24, 25, 38)))
             using (var lpen = new Pen(Color.FromArgb(46, 48, 66), 1f))
@@ -1455,7 +1285,7 @@ namespace AntigravityAutoCompact
                 using (var fEmpty = new Font(_fontName, 8.6f))
                 using (var bEmpty = new SolidBrush(Color.FromArgb(127, 132, 156)))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString(T("该时间窗口暂无对话消耗记录", "該時間視窗暫無對話消耗紀錄", "No usage recorded in this window"), fEmpty, bEmpty, _rcListArea, sf);
+                    g.DrawString(T("当前模型池在本周期暂无消耗记录", "目前模型池在本週期暫無消耗紀錄", "No usage for this model pool in current cycle"), fEmpty, bEmpty, _rcListArea, sf);
             }
             else
             {
@@ -1474,17 +1304,16 @@ namespace AntigravityAutoCompact
                             g.FillPath(rb, rp);
                     }
 
-                    double activeShare = _usageWindow == 0 ? it.Share5hPct : (_usageWindow == 1 ? it.Share7dPct : it.ShareTodayPct);
-                    double activeEst = _usageWindow == 0 ? it.EstQuota5hPct : (_usageWindow == 1 ? it.EstQuota7dPct : -1);
-                    long activeIn = _usageWindow == 0 ? it.In5h : (_usageWindow == 1 ? it.In7d : it.InToday);
-                    long activeOut = _usageWindow == 0 ? it.Out5h : (_usageWindow == 1 ? it.Out7d : it.OutToday);
-                    long activeCache = _usageWindow == 0 ? it.Cache5h : (_usageWindow == 1 ? it.Cache7d : it.CacheToday);
+                    double activeShare = _usageSort == 0 ? it.Share5hPct : it.Share7dPct;
+                    double activeEst = _usageSort == 0 ? it.EstQuota5hPct : it.EstQuota7dPct;
+                    long activeIn = _usageSort == 0 ? it.In5h : it.In7d;
+                    long activeOut = _usageSort == 0 ? it.Out5h : it.Out7d;
+                    long activeCache = _usageSort == 0 ? it.Cache5h : it.Cache7d;
 
-                    Color accent = _usageWindow == 0 ? blueAccent : (_usageWindow == 1 ? mauveAccent : Color.FromArgb(166, 227, 161));
-                    if (activeEst >= 0) accent = QuotaColor(activeEst, accent);
+                    Color accent = _usageSort == 0 ? blueAccent : mauveAccent;
 
                     float leftX = rowRc.X + 8f * s;
-                    float rightBadgeW = 92f * s;
+                    float rightBadgeW = 94f * s;
                     var badgeRc = new RectangleF(rowRc.Right - rightBadgeW - 8f * s, rowRc.Y + 4f * s, rightBadgeW, 18f * s);
                     float titleW = Math.Max(60f * s, badgeRc.X - leftX - 4f * s);
 
@@ -1500,19 +1329,19 @@ namespace AntigravityAutoCompact
                         g.DrawString(dispTitle, fT, bT, new RectangleF(leftX, rowRc.Y + 4f * s, titleW, 17f * s), sf);
 
                     string badgeTxt = activeEst >= 0
-                        ? string.Format(CultureInfo.InvariantCulture, "≈{0:F1}% {1}", activeEst, T("额", "額", "cap"))
+                        ? string.Format(CultureInfo.InvariantCulture, "≈{0:F1}% {1}", activeEst, _usageSort == 0 ? "5h" : T("周额", "週額", "wk"))
                         : string.Format(CultureInfo.InvariantCulture, "{0} {1:F1}%", T("占", "佔", ""), activeShare);
                     using (var fB = new Font(_fontName, 8.2f, FontStyle.Bold))
                     using (var bB = new SolidBrush(accent))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
                         g.DrawString(badgeTxt, fB, bB, badgeRc, sf);
 
-                    // Progress bar (shows calibrated quota % if calibrated, else share %)
+                    // Progress bar (proportional to share of cycle total so largest consumer fills clearly)
                     float barX = leftX;
                     float barY = rowRc.Y + 24f * s;
                     float barW = rowRc.Width - 16f * s;
                     float barH = Math.Max(3.5f, 3.6f * s);
-                    double barRatio = Math.Min(1.0, Math.Max(0.0, (activeEst >= 0 ? activeEst : activeShare) / 100.0));
+                    double barRatio = Math.Min(1.0, Math.Max(0.0, activeShare / 100.0));
                     using (var tp = RoundedRect(new RectangleF(barX, barY, barW, barH), barH / 2f))
                     using (var tb = new SolidBrush(Color.FromArgb(44, 46, 66)))
                         g.FillPath(tb, tp);
@@ -1524,12 +1353,12 @@ namespace AntigravityAutoCompact
                             g.FillPath(fb, fp);
                     }
 
-                    // Bottom detail line: ALWAYS shows both 5h and Weekly share/quota% + token breakdown
+                    // Bottom detail line: BOTH 5h AND Weekly official quota share + token breakdown
                     string part5 = it.EstQuota5hPct >= 0
-                        ? string.Format(CultureInfo.InvariantCulture, "5h ≈{0:F1}%({1}{2:F0}%)", it.EstQuota5hPct, T("占", "佔", ""), it.Share5hPct)
+                        ? string.Format(CultureInfo.InvariantCulture, "5h ≈{0:F1}%({1:F0}%)", it.EstQuota5hPct, it.Share5hPct)
                         : string.Format(CultureInfo.InvariantCulture, "5h {0}{1:F0}%", T("占", "佔", ""), it.Share5hPct);
                     string part7 = it.EstQuota7dPct >= 0
-                        ? string.Format(CultureInfo.InvariantCulture, "{0} ≈{1:F1}%({2}{3:F0}%)", T("周", "週", "7d"), it.EstQuota7dPct, T("占", "佔", ""), it.Share7dPct)
+                        ? string.Format(CultureInfo.InvariantCulture, "{0} ≈{1:F1}%({2:F0}%)", T("周", "週", "7d"), it.EstQuota7dPct, it.Share7dPct)
                         : string.Format(CultureInfo.InvariantCulture, "{0} {1}{2:F0}%", T("周", "週", "7d"), T("占", "佔", ""), it.Share7dPct);
                     string tokPart = string.Format("{0}{1} {2}{3} {4}{5}",
                         T("入", "入", "I:"), TokenStatsStore.FormatTokensShort(activeIn),
