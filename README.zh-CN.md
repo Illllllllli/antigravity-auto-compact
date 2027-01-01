@@ -97,6 +97,12 @@
 
 ---
 
+## 通过远程桌面 (RDP) 使用
+
+关闭 RDP 窗口后会话变为「已断开」，Windows 会静默丢弃所有模拟输入，导致 `/compact` 无法发送。请参考 [tools/rdp-keep-console](tools/rdp-keep-console/README.md#简体中文)，一键创建计划任务，自动将断开的会话转回本地控制台。
+
+---
+
 ## 安全与隐私
 
 - 100% 本地监控运行，唯一的外网请求仅用于按需检查 GitHub Releases（`api.github.com`）新版本。

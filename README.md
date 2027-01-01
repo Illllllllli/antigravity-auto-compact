@@ -97,6 +97,12 @@ Changes take effect automatically on the next scan cycle:
 
 ---
 
+## Using via Remote Desktop (RDP)
+
+Closing an RDP window leaves the session *Disconnected*, where Windows silently drops all simulated input, so `/compact` is never typed. See [tools/rdp-keep-console](tools/rdp-keep-console/README.md) for a one-click Scheduled Task that moves the disconnected session to the local console automatically.
+
+---
+
 ## Safety & Privacy
 
 - 100% local operation — the **only** optional outbound request is checking GitHub Releases (`api.github.com`) for new versions.
