@@ -197,6 +197,7 @@ namespace AntigravityAutoCompact
         private static readonly Regex StandaloneSecRegex = new Regex(@"^(对话|對話|Conversations|Other conversations|其他对话|其他對話)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately|^发送$|^傳送$|^Send$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex ExplicitForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex QueuedBannerRegex = new Regex(@"排队消息|排隊訊息|Queued", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex SlashSplitRegex = new Regex(@"^(/\S+)\s+(.+)$", RegexOptions.Compiled);
 
@@ -458,11 +459,14 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        private static AutomationElement FindForceSendButton(AutomationElement root, Rect inputRect, out Rect btnRect)
+        private static AutomationElement FindForceSendButton(AutomationElement root, Rect inputRect, out Rect btnRect, out string btnLabel)
         {
             btnRect = Rect.Empty;
+            btnLabel = "";
             AutomationElement best = null;
             Rect bestRect = Rect.Empty;
+            string bestName = "";
+            bool bestExplicit = false;
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
             var cr = new CacheRequest();
             cr.Add(AutomationElement.NameProperty);
@@ -475,24 +479,31 @@ namespace AntigravityAutoCompact
                     AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
                     foreach (AutomationElement b in btns)
                     {
-                        string bn = b.Cached.Name ?? "";
+                        string bn = (b.Cached.Name ?? "").Trim();
                         if (!ForceBtnRegex.IsMatch(bn)) continue;
                         Rect r = b.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        // Queued-message bar sits above the chat input box (up to 620px for high-DPI / banners)
-                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
-                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
-                        // Prefer the button closest to the input box (largest Y)
-                        if (best == null || r.Y > bestRect.Y)
+                        // Queued-message bar sits strictly above the chat input box and within the chat column
+                        if (r.Y < inputRect.Y - 620 || r.Bottom > inputRect.Y + 6) continue;
+                        if (r.X < inputRect.X - 40 || r.Right > inputRect.Right + 60) continue;
+                        bool isExplicit = ExplicitForceBtnRegex.IsMatch(bn);
+                        // Prefer explicit force-send labels; tie-break by closest to input box (largest Y)
+                        if (best == null ||
+                            (isExplicit && !bestExplicit) ||
+                            (isExplicit == bestExplicit && r.Y > bestRect.Y))
                         {
                             best = b;
                             bestRect = r;
+                            bestName = bn;
+                            bestExplicit = isExplicit;
                         }
                     }
                 }
             }
             catch { }
             btnRect = bestRect;
+            if (best != null)
+                btnLabel = bestName.Replace("|", "/") + "@dy=" + (int)(inputRect.Y - bestRect.Y);
             return best;
         }
 
@@ -514,8 +525,8 @@ namespace AntigravityAutoCompact
                         if (!QueuedBannerRegex.IsMatch(tn)) continue;
                         Rect r = t.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
-                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
+                        if (r.Y < inputRect.Y - 620 || r.Bottom > inputRect.Y + 6) continue;
+                        if (r.X < inputRect.X - 40 || r.Right > inputRect.Right + 60) continue;
                         return true;
                     }
                 }
@@ -541,8 +552,8 @@ namespace AntigravityAutoCompact
                     {
                         Rect r = b.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        if (r.Y < inputRect.Y - 620 || r.Y >= inputRect.Y + 20) continue;
-                        if (r.X < inputRect.X - 140 || r.X > inputRect.Right + 140) continue;
+                        if (r.Y < inputRect.Y - 620 || r.Bottom > inputRect.Y + 6) continue;
+                        if (r.X < inputRect.X - 40 || r.Right > inputRect.Right + 60) continue;
                         string bn = (b.Cached.Name ?? "").Replace("|", "/").Trim();
                         if (bn.Length == 0) bn = "(unnamed)";
                         list.Add(bn + "@dy=" + (int)(inputRect.Y - r.Y));
@@ -642,14 +653,18 @@ namespace AntigravityAutoCompact
         private static bool HasForceSendButton(AutomationElement root, Rect inputRect)
         {
             Rect dummy;
-            return FindForceSendButton(root, inputRect, out dummy) != null;
+            string dummyLabel;
+            return FindForceSendButton(root, inputRect, out dummy, out dummyLabel) != null;
         }
 
-        private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect)
+        private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect, out string clickedLabel)
         {
+            clickedLabel = "";
             Rect r1;
-            AutomationElement b1 = FindForceSendButton(root, inputRect, out r1);
+            string l1;
+            AutomationElement b1 = FindForceSendButton(root, inputRect, out r1, out l1);
             if (b1 == null) return false;
+            clickedLabel = l1;
 
             // 1st click: real mouse click (Chromium/React occasionally ignores UIA InvokePattern on queued-bar buttons)
             Native.ClickAt((int)(r1.X + r1.Width / 2.0), (int)(r1.Y + r1.Height / 2.0));
@@ -657,7 +672,8 @@ namespace AntigravityAutoCompact
 
             // Re-query fresh coordinates in case the queued bar was still animating or 1st click was dropped
             Rect r2;
-            AutomationElement b2 = FindForceSendButton(root, inputRect, out r2);
+            string l2;
+            AutomationElement b2 = FindForceSendButton(root, inputRect, out r2, out l2);
             if (b2 == null) return true;
 
             // 2nd click at freshly read settled coordinates
@@ -666,7 +682,8 @@ namespace AntigravityAutoCompact
 
             // Final fallback: UIA InvokePattern if button still remains
             Rect r3;
-            AutomationElement b3 = FindForceSendButton(root, inputRect, out r3);
+            string l3;
+            AutomationElement b3 = FindForceSendButton(root, inputRect, out r3, out l3);
             if (b3 != null)
             {
                 try
@@ -812,6 +829,7 @@ namespace AntigravityAutoCompact
 
             // Closed-loop UI check: click queued force-send if it appears, then verify UI cleared
             bool forceClicked = false;
+            string forceLabel = "";
             if (forceSend)
             {
                 try
@@ -824,9 +842,11 @@ namespace AntigravityAutoCompact
                 var pollSw = Stopwatch.StartNew();
                 while (pollSw.ElapsedMilliseconds < forcePollMs)
                 {
-                    if (TryClickForceSendOnce(root, ir))
+                    string lbl;
+                    if (TryClickForceSendOnce(root, ir, out lbl))
                     {
                         forceClicked = true;
+                        forceLabel = lbl;
                         Thread.Sleep(220);
                         break;
                     }
@@ -836,9 +856,11 @@ namespace AntigravityAutoCompact
                 // If no force-send button was seen, double-check whether the queued banner is actually visible
                 if (!forceClicked && HasQueuedBanner(root, ir))
                 {
-                    if (TryClickForceSendOnce(root, ir))
+                    string lbl;
+                    if (TryClickForceSendOnce(root, ir, out lbl))
                     {
                         forceClicked = true;
+                        forceLabel = lbl;
                         Thread.Sleep(220);
                     }
                 }
@@ -853,11 +875,13 @@ namespace AntigravityAutoCompact
             if (inputStillHasText || queueStillThere)
             {
                 resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : (queueBannerThere ? "WARN:UNVERIFIED_QUEUE" : "WARN:UNVERIFIED");
+                if (!string.IsNullOrEmpty(forceLabel))
+                    resultTag += "(" + forceLabel + ")";
                 if (queueStillThere)
                     resultTag += "|qbtns=" + DumpNearbyButtons(root, ir);
             }
             else
-                resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
+                resultTag = forceClicked ? ("OK:FORCE_SENT" + (!string.IsNullOrEmpty(forceLabel) ? "(" + forceLabel + ")" : "")) : "OK:SENT";
 
             if (restoreView)
             {
