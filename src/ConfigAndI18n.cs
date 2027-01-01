@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.4.9";
+        public const string AppVersion = "2.4.10";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 

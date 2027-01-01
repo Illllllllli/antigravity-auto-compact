@@ -526,7 +526,7 @@ namespace AntigravityAutoCompact
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_sent"], Tag = outTag };
                                 if (outTag.StartsWith("SKIP:DRAFT_PRESENT"))
                                     return new CompactExecResult { Ok = false, Detail = tr["detail_draft"], Tag = "SKIP:DRAFT_PRESENT" };
-                                if (outTag.StartsWith("WARN:UNVERIFIED"))
+                                if (outTag.StartsWith("WARN:UNVERIFIED") || outTag.StartsWith("WARN:NO_TRANSCRIPT_GROWTH"))
                                     return new CompactExecResult { Ok = false, Detail = tr["detail_unverified"], Tag = outTag };
                                 return new CompactExecResult { Ok = false, Detail = outTag, Tag = outTag };
                             };
@@ -572,7 +572,11 @@ namespace AntigravityAutoCompact
                             {
                                 _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(120);
                             }
-                            else if (tag.StartsWith("WARN:UNVERIFIED"))
+                            else if (tag.StartsWith("WARN:UNVERIFIED") || tag.StartsWith("WARN:NO_TRANSCRIPT_GROWTH"))
+                            {
+                                _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(60);
+                            }
+                            else if (tag.StartsWith("SKIP:NOT_FOREGROUND") || tag.StartsWith("SKIP:LOST_FOCUS"))
                             {
                                 _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(60);
                             }
