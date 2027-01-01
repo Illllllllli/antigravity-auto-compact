@@ -141,35 +141,6 @@ namespace AntigravityAutoCompact
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
         }
 
-        public static void ReleaseModifiers()
-        {
-            ushort[] mods = new ushort[] { 0x10, 0xA0, 0xA1, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5 };
-            int cbSize = Marshal.SizeOf(typeof(INPUT));
-            var batch = new INPUT[mods.Length];
-            for (int i = 0; i < mods.Length; i++)
-            {
-                batch[i].type = 1; // INPUT_KEYBOARD
-                batch[i].U.ki.wVk = mods[i];
-                batch[i].U.ki.dwFlags = 0x0002; // KEYEVENTF_KEYUP
-            }
-            SendInput((uint)batch.Length, batch, cbSize);
-        }
-
-        public static void PressEnterClean()
-        {
-            ReleaseModifiers();
-            Thread.Sleep(15);
-            int cbSize = Marshal.SizeOf(typeof(INPUT));
-            var inp = new INPUT[2];
-            inp[0].type = 1;
-            inp[0].U.ki.wVk = 0x0D; // VK_RETURN
-            inp[0].U.ki.dwFlags = 0;
-            inp[1].type = 1;
-            inp[1].U.ki.wVk = 0x0D;
-            inp[1].U.ki.dwFlags = 0x0002; // KEYEVENTF_KEYUP
-            SendInput(2, inp, cbSize);
-        }
-
         public static void TypeUnicode(string text, int delayMs)
         {
             if (string.IsNullOrEmpty(text)) return;
@@ -976,6 +947,13 @@ namespace AntigravityAutoCompact
             Native.ClickAt((int)(ir.X + ir.Width / 2.0), (int)(ir.Y + ir.Height / 2.0));
             Thread.Sleep(60);
 
+            string oldClip = null;
+            try
+            {
+                if (Clipboard.ContainsText()) oldClip = Clipboard.GetText();
+            }
+            catch { }
+
             string slashCmd = (text ?? "/compact").Trim();
             string suffixText = "";
             Match sm = SlashSplitRegex.Match(slashCmd);
@@ -985,24 +963,25 @@ namespace AntigravityAutoCompact
                 suffixText = sm.Groups[2].Value;
             }
 
-            // Input is already verified empty above; type directly without Ctrl+A/Ctrl+V
-            // so modifier keys never stick and turn Enter into a literal newline.
-            Native.ReleaseModifiers();
-            Thread.Sleep(15);
+            SendKeys.SendWait("^a");
+            Thread.Sleep(25);
+            SendKeys.SendWait("{BACKSPACE}");
+            Thread.Sleep(30);
             Native.TypeUnicode(slashCmd, charDelayMs);
             Thread.Sleep(slashWaitMs);
-            // 1st clean Enter picks the slash-command chip from the autocomplete menu
-            Native.PressEnterClean();
+            SendKeys.SendWait("{ENTER}");
             Thread.Sleep(enterWaitMs);
 
             if (suffixText.Length > 0)
             {
-                Native.TypeUnicode(suffixText, charDelayMs);
-                Thread.Sleep(120);
+                try { Clipboard.SetText(suffixText); } catch { }
+                Thread.Sleep(45);
+                SendKeys.SendWait("^v");
+                Thread.Sleep(140);
             }
 
-            // Submit: prefer clicking the chat input's own Send button (never inserts a newline);
-            // fall back to a clean modifier-free VK_RETURN if the button isn't exposed by name.
+            // Submit via the chat input's own Send button ("发送消息") so Enter never turns into a literal newline;
+            // fall back to SendKeys Enter only if the button cannot be found.
             try
             {
                 Rect freshIr0 = inputEl.Current.BoundingRectangle;
@@ -1016,11 +995,11 @@ namespace AntigravityAutoCompact
             }
             else if (suffixText.Length > 0 || slashCmd.StartsWith("/"))
             {
-                Native.PressEnterClean();
+                SendKeys.SendWait("{ENTER}");
                 Thread.Sleep(enterWaitMs);
             }
 
-            // Closed-loop check 1: if input box still has text, try Send button once (never spam Enter/newlines)
+            // Closed-loop check 1: if input box still has text, try clicking Send button once (never spam Enter)
             if (IsInputNonEmpty(inputEl))
             {
                 try
@@ -1032,6 +1011,12 @@ namespace AntigravityAutoCompact
                 if (TryClickInputSendButton(root, ir))
                     Thread.Sleep(200);
             }
+
+            try
+            {
+                if (oldClip != null) Clipboard.SetText(oldClip);
+            }
+            catch { }
 
             // Closed-loop UI check: click queued force-send if it appears, then verify UI cleared
             bool forceClicked = false;
