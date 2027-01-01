@@ -1030,9 +1030,46 @@ namespace AntigravityAutoCompact
                 return "SKIP:DRAFT_PRESENT|ms=" + totalSw.ElapsedMilliseconds;
             }
 
+            long lenBefore = GetFileLengthSafe(transcriptPath);
+
             Rect ir = inputEl.Current.BoundingRectangle;
-            Native.ClickAt((int)(ir.X + ir.Width / 2.0), (int)(ir.Y + ir.Height / 2.0));
+            if (Native.GetForegroundWindow() != hwnd)
+            {
+                Native.ForceForeground(hwnd);
+                Thread.Sleep(80);
+            }
+            try { inputEl.SetFocus(); } catch { }
+            int clickX = (int)(ir.X + Math.Min(ir.Width / 2.0, 120.0));
+            int clickY = (int)(ir.Y + ir.Height / 2.0);
+            Native.ClickAt(clickX, clickY);
             Thread.Sleep(60);
+
+            if (Native.GetForegroundWindow() != hwnd)
+            {
+                Native.ForceForeground(hwnd);
+                Thread.Sleep(80);
+                try { inputEl.SetFocus(); } catch { }
+                Native.ClickAt(clickX, clickY);
+                Thread.Sleep(60);
+            }
+            IntPtr curFg = Native.GetForegroundWindow();
+            if (curFg != hwnd)
+            {
+                if (restoreView)
+                {
+                    if (switched && !string.IsNullOrEmpty(origCid))
+                    {
+                        Native.ForceForeground(hwnd);
+                        Thread.Sleep(50);
+                        SwitchToConversation(root, origCid, null, 750);
+                    }
+                    if (wasMinimized) Native.ShowWindow(hwnd, 6);
+                    Native.SetCursorPos(prevPt.X, prevPt.Y);
+                    if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
+                        Native.ForceForeground(prevHwnd);
+                }
+                return "WARN:UNVERIFIED_NOFOCUS|fg=" + (curFg == IntPtr.Zero ? "0" : "other") + "|ms=" + totalSw.ElapsedMilliseconds;
+            }
 
             string oldClip = null;
             try
@@ -1056,6 +1093,19 @@ namespace AntigravityAutoCompact
             Thread.Sleep(30);
             Native.TypeUnicode(slashCmd, charDelayMs);
             Thread.Sleep(slashWaitMs);
+            bool sawTyped = IsInputNonEmpty(inputEl);
+            if (!sawTyped)
+            {
+                // Retry focus + typing once if the first batch was dropped
+                Native.ForceForeground(hwnd);
+                Thread.Sleep(50);
+                try { inputEl.SetFocus(); } catch { }
+                Native.ClickAt(clickX, clickY);
+                Thread.Sleep(50);
+                Native.TypeUnicode(slashCmd, charDelayMs);
+                Thread.Sleep(slashWaitMs);
+                sawTyped = IsInputNonEmpty(inputEl);
+            }
             SendKeys.SendWait("{ENTER}");
             Thread.Sleep(enterWaitMs);
 
@@ -1185,7 +1235,35 @@ namespace AntigravityAutoCompact
                     resultTag += "|qbtns=" + DumpNearbyButtons(root, ir);
             }
             else
-                resultTag = forceClicked ? ("OK:FORCE_SENT" + (!string.IsNullOrEmpty(forceLabel) ? "(" + forceLabel + ")" : "")) : "OK:SENT";
+            {
+                // Ground-truth closed-loop check: verify transcript.jsonl actually grew so
+                // dropped inputs (e.g. disconnected RDP or stolen focus) never report false OK:SENT.
+                bool transcriptVerified = (lenBefore < 0);
+                if (!transcriptVerified)
+                {
+                    var growSw = Stopwatch.StartNew();
+                    while (growSw.ElapsedMilliseconds < 3000)
+                    {
+                        if (GetFileLengthSafe(transcriptPath) > lenBefore)
+                        {
+                            transcriptVerified = true;
+                            break;
+                        }
+                        Thread.Sleep(150);
+                    }
+                }
+
+                if (transcriptVerified)
+                {
+                    resultTag = forceClicked ? ("OK:FORCE_SENT" + (!string.IsNullOrEmpty(forceLabel) ? "(" + forceLabel + ")" : "")) : "OK:SENT";
+                }
+                else
+                {
+                    resultTag = "WARN:UNVERIFIED_NO_GROWTH|typed=" + (sawTyped ? "1" : "0") +
+                        "|sub=" + submitMode +
+                        "|fg=" + (Native.GetForegroundWindow() == hwnd ? "1" : "0");
+                }
+            }
 
             if (restoreView)
             {

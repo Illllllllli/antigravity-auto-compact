@@ -13,6 +13,7 @@ namespace AntigravityAutoCompact
     {
         public int CtxTokens;
         public bool IsIdle;
+        public bool IsCompacted;
         public double MtimeAgeSec;
     }
 
@@ -64,7 +65,9 @@ namespace AntigravityAutoCompact
                 {
                     AppConfig cfg = AppConfig.Load();
                     var snapshots = new List<ThreadSnapshot>();
-                    int maxCtx = 0;
+                    int maxCtxAll = 0;
+                    int maxCtxSidebar = 0;
+                    bool hasSidebar = false;
                     if (Directory.Exists(BrainDir))
                     {
                         foreach (string dir in Directory.GetDirectories(BrainDir))
@@ -92,14 +95,19 @@ namespace AntigravityAutoCompact
                                 CtxTokens = info.CtxTokens,
                                 MtimeAgeSec = info.MtimeAgeSec
                             });
+                            if (inSidebar) hasSidebar = true;
                             int effThresh = cfg.GetEffectiveThreshold(cid, cachedTitle);
-                            if (effThresh > 0 && info.CtxTokens > maxCtx) maxCtx = info.CtxTokens;
+                            if (effThresh > 0)
+                            {
+                                if (info.CtxTokens > maxCtxAll) maxCtxAll = info.CtxTokens;
+                                if (inSidebar && info.CtxTokens > maxCtxSidebar) maxCtxSidebar = info.CtxTokens;
+                            }
                         }
                     }
                     snapshots.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
                     lock (_snapLock)
                         _recentThreads = snapshots;
-                    MaxCtxK = maxCtx / 1000;
+                    MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
                     NotifyStatus();
                 }
@@ -172,9 +180,9 @@ namespace AntigravityAutoCompact
                 string raw;
                 using (var fs = new FileStream(fp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    if (fs.Length > 65536)
+                    if (fs.Length > 131072)
                     {
-                        fs.Seek(-65536, SeekOrigin.End);
+                        fs.Seek(-131072, SeekOrigin.End);
                         // Skip partial first line
                         int b;
                         while ((b = fs.ReadByte()) != -1 && b != '\n') { }
@@ -189,6 +197,7 @@ namespace AntigravityAutoCompact
                 var ser = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
                 Dictionary<string, object> lastObj = null;
                 int lastCtx = 0;
+                bool isCompacted = false;
 
                 for (int i = rawLines.Length - 1; i >= 0; i--)
                 {
@@ -202,11 +211,29 @@ namespace AntigravityAutoCompact
                     if (lastObj == null) lastObj = obj;
 
                     object typeVal;
-                    if (lastCtx == 0 && obj.TryGetValue("type", out typeVal) && "PLANNER_RESPONSE".Equals(typeVal as string))
+                    string typeStr = obj.TryGetValue("type", out typeVal) ? (typeVal as string) : null;
+                    if (lastCtx == 0)
                     {
-                        int inp = GetJsonInt(obj, "input_tokens");
-                        int ca = GetJsonInt(obj, "cache_read_tokens");
-                        if (inp + ca > 0) lastCtx = inp + ca;
+                        if ("PLANNER_RESPONSE".Equals(typeStr))
+                        {
+                            int inp = GetJsonInt(obj, "input_tokens");
+                            int ca = GetJsonInt(obj, "cache_read_tokens");
+                            if (inp + ca > 0) lastCtx = inp + ca;
+                        }
+                        else if ("CHECKPOINT".Equals(typeStr))
+                        {
+                            // Compaction checkpoint is newer than any prior PLANNER_RESPONSE:
+                            // use the compacted summary token size instead of stale pre-compaction context.
+                            int cpOut = GetJsonInt(obj, "output_tokens");
+                            if (cpOut <= 0)
+                            {
+                                object contentObj;
+                                if (obj.TryGetValue("content", out contentObj) && contentObj != null)
+                                    cpOut = contentObj.ToString().Length / 4;
+                            }
+                            lastCtx = Math.Max(1000, cpOut);
+                            isCompacted = true;
+                        }
                     }
 
                     if (lastObj != null && lastCtx > 0) break;
@@ -234,6 +261,7 @@ namespace AntigravityAutoCompact
                 {
                     CtxTokens = lastCtx,
                     IsIdle = isIdle,
+                    IsCompacted = isCompacted,
                     MtimeAgeSec = mtimeAge
                 };
             }
@@ -251,7 +279,7 @@ namespace AntigravityAutoCompact
             return int.TryParse(v.ToString(), out n) ? n : 0;
         }
 
-        private void PushSyncSnapshotAsync(AppConfig cfg, List<ThreadSnapshot> snapshots)
+        private void PushSyncSnapshotAsync(AppConfig cfg, List<ThreadSnapshot> snapshots, bool forceSync = false)
         {
             if (string.IsNullOrEmpty(cfg.SyncUrl)) return;
             string url = cfg.SyncUrl;
@@ -298,6 +326,7 @@ namespace AntigravityAutoCompact
                 { "default_threshold_k", defThresh / 1000 },
                 { "threads", threadList }
             };
+            if (forceSync) payload["force"] = true;
 
             string json;
             try { json = new JavaScriptSerializer().Serialize(payload); }
@@ -343,6 +372,7 @@ namespace AntigravityAutoCompact
                 "Watcher started (v{5} native C#) | lang={0} | threshold={1}K | interval={2}s | countdown={3}s | cmd='{4}'",
                 initLang, initCfg.ThresholdTokens / 1000, initCfg.PollIntervalSec, initCfg.CountdownSec, initCfg.CommandText, AppConfig.AppVersion));
 
+            bool firstSync = true;
             while (!_stopRequested)
             {
                 AppConfig cfg = AppConfig.Load();
@@ -361,7 +391,9 @@ namespace AntigravityAutoCompact
                     DateTime now = DateTime.UtcNow;
                     var candidates = new List<CandidateItem>();
                     var snapshots = new List<ThreadSnapshot>();
-                    int maxCtx = 0;
+                    int maxCtxAll = 0;
+                    int maxCtxSidebar = 0;
+                    bool hasSidebar = false;
 
                     if ((now - _lastTitleFetchUtc).TotalSeconds >= 90)
                     {
@@ -400,11 +432,13 @@ namespace AntigravityAutoCompact
                                 CtxTokens = info.CtxTokens,
                                 MtimeAgeSec = info.MtimeAgeSec
                             });
+                            if (inSidebar) hasSidebar = true;
 
                             int effThresh = cfg.GetEffectiveThreshold(cid, cachedTitle);
                             if (effThresh <= 0) continue; // disabled for this conversation
 
-                            if (info.CtxTokens > maxCtx) maxCtx = info.CtxTokens;
+                            if (info.CtxTokens > maxCtxAll) maxCtxAll = info.CtxTokens;
+                            if (inSidebar && info.CtxTokens > maxCtxSidebar) maxCtxSidebar = info.CtxTokens;
 
                             DateTime until;
                             if (_cooldownUntil.TryGetValue(cid, out until) && until > now) continue;
@@ -426,10 +460,11 @@ namespace AntigravityAutoCompact
                     lock (_snapLock)
                         _recentThreads = snapshots;
 
-                    MaxCtxK = maxCtx / 1000;
+                    MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
                     NotifyStatus();
-                    PushSyncSnapshotAsync(cfg, snapshots);
+                    PushSyncSnapshotAsync(cfg, snapshots, firstSync);
+                    firstSync = false;
 
                     if (candidates.Count > 0)
                     {
@@ -440,6 +475,7 @@ namespace AntigravityAutoCompact
                             _lastTitleFetchUtc = DateTime.UtcNow;
                         }
                         candidates.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+                        var compactedCids = new List<string>();
 
                         foreach (var cand in candidates)
                         {
@@ -528,6 +564,7 @@ namespace AntigravityAutoCompact
                             if (tag.StartsWith("OK:SENT") || tag.StartsWith("OK:FORCE_SENT"))
                             {
                                 CompactedCount++;
+                                compactedCids.Add(cand.Cid);
                                 _cooldownUntil[cand.Cid] = DateTime.UtcNow.AddSeconds(cfg.CooldownSec);
                                 NotifyStatus();
                             }
@@ -545,6 +582,74 @@ namespace AntigravityAutoCompact
                             }
 
                             SleepInterruptible(2);
+                        }
+
+                        if (compactedCids.Count > 0 && !_stopRequested)
+                        {
+                            // Wait briefly for Antigravity to write CHECKPOINT entries, then refresh UI & push immediately
+                            for (int attempt = 0; attempt < 12 && !_stopRequested; attempt++)
+                            {
+                                bool allCheckpointed = true;
+                                foreach (string c in compactedCids)
+                                {
+                                    string cfp = Path.Combine(BrainDir, c, ".system_generated", "logs", "transcript.jsonl");
+                                    var ci = InspectTranscript(cfp, cfg.MinIdleSec);
+                                    if (ci == null || !ci.IsCompacted)
+                                    {
+                                        allCheckpointed = false;
+                                        break;
+                                    }
+                                }
+                                if (allCheckpointed) break;
+                                for (int s = 0; s < 3 && !_stopRequested; s++)
+                                    Thread.Sleep(500);
+                            }
+
+                            var postSnaps = new List<ThreadSnapshot>();
+                            int postMaxAll = 0;
+                            int postMaxSb = 0;
+                            bool postHasSb = false;
+                            if (Directory.Exists(BrainDir))
+                            {
+                                foreach (string dir in Directory.GetDirectories(BrainDir))
+                                {
+                                    string fp = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+                                    if (!File.Exists(fp)) continue;
+                                    string cid = Path.GetFileName(dir).ToLowerInvariant();
+                                    var info = InspectTranscript(fp, cfg.MinIdleSec);
+                                    if (info == null) continue;
+                                    SidebarInfo sbInfo = null;
+                                    bool inSb = _cachedSidebar.TryGetValue(cid, out sbInfo) && sbInfo != null && !string.IsNullOrEmpty(sbInfo.Title);
+                                    string cTitle = inSb ? sbInfo.Title : null;
+                                    string cProj = (inSb && !string.IsNullOrEmpty(sbInfo.Project)) ? sbInfo.Project : "";
+                                    string cShort = cid.Substring(0, Math.Min(8, cid.Length));
+                                    postSnaps.Add(new ThreadSnapshot
+                                    {
+                                        Cid = cid,
+                                        CidShort = cShort,
+                                        Title = inSb ? cTitle : cShort,
+                                        Project = cProj,
+                                        InSidebar = inSb,
+                                        IsIdle = info.IsIdle,
+                                        CtxTokens = info.CtxTokens,
+                                        MtimeAgeSec = info.MtimeAgeSec
+                                    });
+                                    if (inSb) postHasSb = true;
+                                    int effT = cfg.GetEffectiveThreshold(cid, cTitle);
+                                    if (effT > 0)
+                                    {
+                                        if (info.CtxTokens > postMaxAll) postMaxAll = info.CtxTokens;
+                                        if (inSb && info.CtxTokens > postMaxSb) postMaxSb = info.CtxTokens;
+                                    }
+                                }
+                            }
+                            postSnaps.Sort((a, b) => b.CtxTokens.CompareTo(a.CtxTokens));
+                            lock (_snapLock)
+                                _recentThreads = postSnaps;
+                            MaxCtxK = (postHasSb ? postMaxSb : postMaxAll) / 1000;
+                            LastScan = DateTime.Now.ToString("HH:mm:ss");
+                            NotifyStatus();
+                            PushSyncSnapshotAsync(cfg, postSnaps, true);
                         }
                     }
                 }
