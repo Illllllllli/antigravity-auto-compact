@@ -562,6 +562,26 @@ namespace AntigravityAutoCompact
             return GetInputTextSafe(inputEl).Trim().Length > 0;
         }
 
+        // Electron/Chromium UIA accessibility tree can lag >200ms behind DOM typing on large conversations.
+        // Poll briefly and re-fetch the input element before concluding that a typing batch was dropped.
+        private static bool WaitForInputNonEmpty(AutomationElement root, ref AutomationElement inputEl, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (IsInputNonEmpty(inputEl)) return true;
+                Thread.Sleep(50);
+            }
+            if (IsInputNonEmpty(inputEl)) return true;
+            AutomationElement fresh = WaitForChatInput(root, 150);
+            if (fresh != null)
+            {
+                inputEl = fresh;
+                if (IsInputNonEmpty(inputEl)) return true;
+            }
+            return false;
+        }
+
         private static bool TryClickInputSendButton(IntPtr hwnd, AutomationElement root, AutomationElement inputEl, Rect inputRect, out string clickedName)
         {
             clickedName = "";
@@ -809,6 +829,30 @@ namespace AntigravityAutoCompact
             catch { return -1; }
         }
 
+        private static bool ContainsExactCommandToken(string line, string slashCmd)
+        {
+            if (string.IsNullOrEmpty(slashCmd)) return true;
+            int start = 0;
+            while (start < line.Length)
+            {
+                int idx = line.IndexOf(slashCmd, start, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) return false;
+                int end = idx + slashCmd.Length;
+
+                bool leftOk = idx == 0 ||
+                    line[idx - 1] == ' ' || line[idx - 1] == '\t' || line[idx - 1] == '"' || line[idx - 1] == '>' ||
+                    (idx >= 2 && line[idx - 2] == '\\' && (line[idx - 1] == 'n' || line[idx - 1] == 'r'));
+
+                bool rightOk = end == line.Length ||
+                    line[end] == ' ' || line[end] == '\t' || line[end] == '"' || line[end] == '<' ||
+                    (end + 1 < line.Length && line[end] == '\\' && (line[end + 1] == 'n' || line[end + 1] == 'r'));
+
+                if (leftOk && rightOk) return true;
+                start = idx + 1;
+            }
+            return false;
+        }
+
         private static bool HasTranscriptAcceptedCompact(string path, long beforeLen, string slashCmd)
         {
             if (beforeLen < 0 || string.IsNullOrEmpty(path)) return false;
@@ -824,12 +868,13 @@ namespace AntigravityAutoCompact
                     int read = fs.Read(buf, 0, buf.Length);
                     if (read <= 0) return false;
                     string added = System.Text.Encoding.UTF8.GetString(buf, 0, read);
-                    if (added.IndexOf("\"type\":\"CHECKPOINT\"", StringComparison.OrdinalIgnoreCase) >= 0)
-                        return true;
-                    if (added.IndexOf("\"type\":\"USER_INPUT\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                    string[] lines = added.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    foreach (string line in lines)
                     {
-                        if (string.IsNullOrEmpty(slashCmd) ||
-                            added.IndexOf(slashCmd, StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (line.IndexOf("\"type\":\"CHECKPOINT\"", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+                        if (line.IndexOf("\"type\":\"USER_INPUT\"", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            ContainsExactCommandToken(line, slashCmd))
                             return true;
                     }
                 }
@@ -967,20 +1012,38 @@ namespace AntigravityAutoCompact
                 bool inputOk =
                     Native.SafeSendKeys(hwnd, "^a") && SleepOk(25) &&
                     Native.SafeSendKeys(hwnd, "{BACKSPACE}") && SleepOk(30) &&
-                    Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
+                    Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(160);
 
-                // Guarded one-time retry if the first slash typing batch was dropped while still foreground
-                if (inputOk && Native.GetForegroundWindow() == hwnd && !IsInputNonEmpty(inputEl))
+                // Guarded one-time retry if the first slash typing batch was genuinely dropped while still foreground.
+                // Poll UIA first (Electron can lag >200ms on large conversations) and always clear (^a + Backspace) before retyping
+                // so we can never concatenate "/compact/compact".
+                if (inputOk && Native.GetForegroundWindow() == hwnd && !WaitForInputNonEmpty(root, ref inputEl, 450))
                 {
                     try { inputEl.SetFocus(); } catch { }
                     if (Native.SafeClickAt(hwnd, clickX, clickY))
                     {
                         Thread.Sleep(50);
-                        inputOk = Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
+                        inputOk =
+                            Native.SafeSendKeys(hwnd, "^a") && SleepOk(25) &&
+                            Native.SafeSendKeys(hwnd, "{BACKSPACE}") && SleepOk(30) &&
+                            Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
                     }
                     else
                     {
                         inputOk = false;
+                    }
+                }
+
+                // Defense-in-depth: if duplicate command text somehow landed in the input box, clear and retype once cleanly
+                if (inputOk && Native.GetForegroundWindow() == hwnd && slashCmd.Length > 0)
+                {
+                    string fgCurText = GetInputTextSafe(inputEl).Trim();
+                    if (fgCurText.IndexOf(slashCmd + slashCmd, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        inputOk =
+                            Native.SafeSendKeys(hwnd, "^a") && SleepOk(25) &&
+                            Native.SafeSendKeys(hwnd, "{BACKSPACE}") && SleepOk(30) &&
+                            Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
                     }
                 }
 
