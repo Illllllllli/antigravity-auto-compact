@@ -196,7 +196,8 @@ namespace AntigravityAutoCompact
         private static readonly Regex ProjectOptsRegex = new Regex(@"^(项目选项|專案選項|Project options)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex StandaloneSecRegex = new Regex(@"^(对话|對話|Conversations|Other conversations|其他对话|其他對話)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex InputNameRegex = new Regex(@"消息输入框|訊息輸入框|Message|Ask anything|Chat input", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        private static readonly Regex InputSendBtnRegex = new Regex(@"^(发送|傳送|Send|提交|Submit|发送消息|傳送訊息|Send message)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex InputSendBtnRegex = new Regex(@"发送|傳送|Send|提交|Submit|队列|佇列|Queue|排队|排隊", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex InputSendExcludeRegex = new Regex(@"立即|马上|馬上|强制|強制|立刻|now|immediately|模型|model|取消|cancel|停止|stop|语音|語音|voice|上下文|context|权限|權限|permission", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately|^发送$|^傳送$|^Send$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex ExplicitForceBtnRegex = new Regex(@"立即发送|立即傳送|马上发送|馬上傳送|强制发送|強制傳送|立刻发送|立刻傳送|立即提交|Send now|Send immediately", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex QueuedBannerRegex = new Regex(@"排队消息|排隊訊息|Queued", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -754,22 +755,25 @@ namespace AntigravityAutoCompact
             catch { return -1; }
         }
 
-        private static bool IsInputNonEmpty(AutomationElement inputEl)
+        private static string GetInputTextSafe(AutomationElement inputEl)
         {
-            // Chromium contentEditable ComboBox keeps ValuePattern empty; read TextPattern first
+            if (inputEl == null) return "";
             try
             {
                 object tp;
                 if (inputEl.TryGetCurrentPattern(TextPattern.Pattern, out tp))
                 {
                     string t = ((TextPattern)tp).DocumentRange.GetText(200);
-                    if (t != null) t = t.Trim();
-                    string name = "";
-                    try { name = (inputEl.Current.Name ?? "").Trim(); } catch { }
-                    if (!string.IsNullOrEmpty(t) &&
-                        !string.Equals(t, name, StringComparison.OrdinalIgnoreCase) &&
-                        !InputNameRegex.IsMatch(t))
-                        return true;
+                    if (t != null)
+                    {
+                        string trimmed = t.Trim();
+                        string name = "";
+                        try { name = (inputEl.Current.Name ?? "").Trim(); } catch { }
+                        if (!string.IsNullOrEmpty(trimmed) &&
+                            !string.Equals(trimmed, name, StringComparison.OrdinalIgnoreCase) &&
+                            !InputNameRegex.IsMatch(trimmed))
+                            return t;
+                    }
                 }
             }
             catch { }
@@ -779,51 +783,134 @@ namespace AntigravityAutoCompact
                 if (inputEl.TryGetCurrentPattern(ValuePattern.Pattern, out vp))
                 {
                     string v = ((ValuePattern)vp).Current.Value;
-                    return !string.IsNullOrEmpty(v) && v.Trim().Length > 0;
+                    if (!string.IsNullOrEmpty(v) && v.Trim().Length > 0)
+                        return v;
                 }
             }
             catch { }
-            return false;
+            return "";
         }
 
-        private static bool TryClickInputSendButton(AutomationElement root, Rect inputRect)
+        private static bool IsInputNonEmpty(AutomationElement inputEl)
         {
+            return GetInputTextSafe(inputEl).Trim().Length > 0;
+        }
+
+        private static AutomationElement FindInputCardContainer(AutomationElement inputEl, AutomationElement root, Rect inputRect)
+        {
+            if (inputEl == null) return null;
+            try
+            {
+                var walker = TreeWalker.ControlViewWalker;
+                AutomationElement cur = inputEl;
+                AutomationElement bestCard = null;
+                for (int i = 0; i < 5 && cur != null; i++)
+                {
+                    cur = walker.GetParent(cur);
+                    if (cur == null) break;
+                    if (root != null && Automation.Compare(cur, root)) break;
+                    Rect r = cur.Current.BoundingRectangle;
+                    if (r.IsEmpty) continue;
+                    // Stop if we walked up too high (into queued bar or message list)
+                    if (r.Y < inputRect.Y - 40) break;
+                    if (r.Bottom >= inputRect.Bottom + 20)
+                        bestCard = cur;
+                }
+                return bestCard;
+            }
+            catch { return null; }
+        }
+
+        private static bool TryClickInputSendButton(AutomationElement root, AutomationElement inputEl, Rect inputRect, out string clickedName)
+        {
+            clickedName = "";
             AutomationElement best = null;
             Rect bestRect = Rect.Empty;
+            string bestName = "";
             var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
             var cr = new CacheRequest();
             cr.Add(AutomationElement.NameProperty);
             cr.Add(AutomationElement.BoundingRectangleProperty);
             cr.Add(AutomationElement.IsEnabledProperty);
             cr.TreeScope = TreeScope.Element;
+
+            AutomationElement searchRoot = FindInputCardContainer(inputEl, root, inputRect) ?? root;
             try
             {
                 using (cr.Activate())
                 {
-                    AutomationElementCollection btns = root.FindAll(TreeScope.Descendants, btnCond);
+                    AutomationElementCollection btns = searchRoot.FindAll(TreeScope.Descendants, btnCond);
                     foreach (AutomationElement b in btns)
                     {
                         if (!b.Cached.IsEnabled) continue;
                         string bn = (b.Cached.Name ?? "").Trim();
+                        if (bn.Length == 0) continue;
                         if (!InputSendBtnRegex.IsMatch(bn)) continue;
+                        if (InputSendExcludeRegex.IsMatch(bn)) continue;
                         Rect r = b.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
                         // Strictly in or below the chat input box (never in the queued-message bar above)
-                        if (r.Y < inputRect.Y - 6 || r.Y > inputRect.Bottom + 90) continue;
+                        if (r.Y < inputRect.Y - 6 || r.Y > inputRect.Bottom + 95) continue;
                         if (r.X < inputRect.X - 20 || r.Right > inputRect.Right + 80) continue;
                         // Prefer the rightmost button in the input footer
                         if (best == null || r.Right > bestRect.Right)
                         {
                             best = b;
                             bestRect = r;
+                            bestName = bn;
                         }
                     }
                 }
             }
             catch { }
             if (best == null) return false;
+            clickedName = bestName.Replace("|", "/");
             Native.ClickAt((int)(bestRect.X + bestRect.Width / 2.0), (int)(bestRect.Y + bestRect.Height / 2.0));
+            Thread.Sleep(160);
+            if (IsInputNonEmpty(inputEl))
+            {
+                try
+                {
+                    object ip;
+                    if (best.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                        ((InvokePattern)ip).Invoke();
+                }
+                catch { }
+            }
             return true;
+        }
+
+        private static string DumpInputFooterButtons(AutomationElement root, AutomationElement inputEl, Rect inputRect)
+        {
+            var list = new List<string>();
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.Add(AutomationElement.IsEnabledProperty);
+            cr.TreeScope = TreeScope.Element;
+            AutomationElement searchRoot = FindInputCardContainer(inputEl, root, inputRect) ?? root;
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection btns = searchRoot.FindAll(TreeScope.Descendants, btnCond);
+                    foreach (AutomationElement b in btns)
+                    {
+                        Rect r = b.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        if (r.Y < inputRect.Y - 6 || r.Y > inputRect.Bottom + 95) continue;
+                        if (r.X < inputRect.X - 20 || r.Right > inputRect.Right + 80) continue;
+                        string bn = (b.Cached.Name ?? "").Replace("|", "/").Trim();
+                        if (bn.Length == 0) bn = "(unnamed)";
+                        if (bn.Length > 24) bn = bn.Substring(0, 24);
+                        list.Add(bn + (b.Cached.IsEnabled ? "" : "[dis]"));
+                        if (list.Count >= 8) break;
+                    }
+                }
+            }
+            catch { }
+            return string.Join(",", list.ToArray());
         }
 
         private static bool HasForceSendButton(AutomationElement root, AutomationElement inputEl, Rect inputRect)
@@ -980,7 +1067,7 @@ namespace AntigravityAutoCompact
                 Thread.Sleep(140);
             }
 
-            // Submit via the chat input's own Send button ("发送消息") so Enter never turns into a literal newline;
+            // Submit via the chat input's own Send/Queue button so Enter never turns into a literal newline;
             // fall back to SendKeys Enter only if the button cannot be found.
             try
             {
@@ -989,17 +1076,22 @@ namespace AntigravityAutoCompact
             }
             catch { }
 
-            if (TryClickInputSendButton(root, ir))
+            string submitMode = "none";
+            string clickedSendName;
+            if (TryClickInputSendButton(root, inputEl, ir, out clickedSendName))
             {
+                submitMode = "btn(" + clickedSendName + ")";
                 Thread.Sleep(enterWaitMs);
             }
             else if (suffixText.Length > 0 || slashCmd.StartsWith("/"))
             {
+                submitMode = "enter";
                 SendKeys.SendWait("{ENTER}");
                 Thread.Sleep(enterWaitMs);
             }
 
-            // Closed-loop check 1: if input box still has text, try clicking Send button once (never spam Enter)
+            // Closed-loop check 1: if input box still has text, retry Send button once;
+            // only fall back to a single Enter if no newline was inserted.
             if (IsInputNonEmpty(inputEl))
             {
                 try
@@ -1008,8 +1100,22 @@ namespace AntigravityAutoCompact
                     if (!freshIr1.IsEmpty && freshIr1.Width > 50) ir = freshIr1;
                 }
                 catch { }
-                if (TryClickInputSendButton(root, ir))
+                string retryBtn;
+                if (TryClickInputSendButton(root, inputEl, ir, out retryBtn))
+                {
+                    submitMode += "+btn(" + retryBtn + ")";
                     Thread.Sleep(200);
+                }
+                else
+                {
+                    string rem = GetInputTextSafe(inputEl);
+                    if (rem.IndexOf('\n') < 0 && rem.IndexOf('\r') < 0)
+                    {
+                        submitMode += "+enter";
+                        SendKeys.SendWait("{ENTER}");
+                        Thread.Sleep(200);
+                    }
+                }
             }
 
             try
@@ -1057,7 +1163,8 @@ namespace AntigravityAutoCompact
                 }
             }
 
-            bool inputStillHasText = IsInputNonEmpty(inputEl);
+            string remainInputText = GetInputTextSafe(inputEl);
+            bool inputStillHasText = remainInputText.Trim().Length > 0;
             bool queueBtnThere = forceSend && HasForceSendButton(root, inputEl, ir);
             bool queueBannerThere = forceSend && !queueBtnThere && HasQueuedBanner(root, ir);
             bool queueStillThere = queueBtnThere || queueBannerThere;
@@ -1068,6 +1175,12 @@ namespace AntigravityAutoCompact
                 resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : (queueBannerThere ? "WARN:UNVERIFIED_QUEUE" : "WARN:UNVERIFIED");
                 if (!string.IsNullOrEmpty(forceLabel))
                     resultTag += "(" + forceLabel + ")";
+                if (inputStillHasText)
+                {
+                    string safeIn = remainInputText.Replace("\r", "\\r").Replace("\n", "\\n").Replace("|", "/").Trim();
+                    if (safeIn.Length > 40) safeIn = safeIn.Substring(0, 40) + "...";
+                    resultTag += "|sub=" + submitMode + "|in=" + safeIn + "|fbtns=" + DumpInputFooterButtons(root, inputEl, ir);
+                }
                 if (queueStillThere)
                     resultTag += "|qbtns=" + DumpNearbyButtons(root, ir);
             }
