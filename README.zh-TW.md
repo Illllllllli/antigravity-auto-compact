@@ -97,6 +97,12 @@
 
 ---
 
+## 透過遠端桌面 (RDP) 使用
+
+關閉 RDP 視窗後工作階段會變成「已中斷連線」，Windows 會靜默丟棄所有模擬輸入，導致 `/compact` 無法送出。請參考 [tools/rdp-keep-console](tools/rdp-keep-console/README.md#繁體中文)，一鍵建立排程工作，自動將中斷的工作階段轉回本機主控台。
+
+---
+
 ## 安全與隱私
 
 - 100% 本地監控執行，唯一的外網請求僅用於按需檢查 GitHub Releases（`api.github.com`）新版本。

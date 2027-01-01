@@ -1,6 +1,7 @@
 auto_compact.log
 status.json
 paused.flag
+keep-console.log
 AntigravityAutoCompact.exe
 UiaHelper.exe
 app.ico
