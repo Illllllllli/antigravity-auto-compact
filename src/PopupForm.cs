@@ -40,7 +40,7 @@ namespace AntigravityAutoCompact
         private readonly Stopwatch _fadeSw = new Stopwatch();
 
         private readonly float _scale;
-        private readonly int _targetY;
+        private int _targetY;
         private readonly int _slideOffset;
         private readonly string _fontName;
 
@@ -289,8 +289,20 @@ namespace AntigravityAutoCompact
             _hoverCancel = _hoverNow = _pressCancel = _pressNow = false;
             Cursor = Cursors.Default;
             _phaseSw.Restart();
-            ApplyDwmStyling(GetAccentPrimary());
-            Invalidate();
+
+            if (_execFn != null)
+            {
+                // Move off-screen and drop TopMost while executing UI automation so this popup
+                // never intercepts clicks or steals focus on 1024x768 / compact screens.
+                // (Do NOT call Hide(), which would prematurely exit ShowDialog().)
+                TopMost = false;
+                Location = new Point(-32000, -32000);
+            }
+            else
+            {
+                ApplyDwmStyling(GetAccentPrimary());
+                Invalidate();
+            }
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -321,12 +333,24 @@ namespace AntigravityAutoCompact
             ExecResult = res;
             _closeMs = res.Ok ? 2400 : 3200;
             _phaseSw.Restart();
+            if (_execFn != null)
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                _targetY = wa.Bottom - Height - (int)(20 * _scale);
+                TopMost = true;
+                Location = new Point(wa.Right - Width - (int)(20 * _scale), _targetY);
+                Opacity = 0.97;
+            }
             ApplyDwmStyling(GetAccentPrimary());
             Invalidate();
         }
 
         private void OnTick(object sender, EventArgs e)
         {
+            // Keep popup off-screen while real UI automation is running
+            if (_phase == "running" && _execFn != null)
+                return;
+
             // Entrance slide-up + fade-in (180ms cubic ease-out)
             if (!_closingStarted && _animSw.ElapsedMilliseconds <= 210)
             {

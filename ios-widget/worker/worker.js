@@ -6,11 +6,12 @@
  *   - Secret:       SYNC_TOKEN (set via `npx wrangler secret put SYNC_TOKEN`)
  *
  * Optional env var:
- *   - MIN_WRITE_INTERVAL_SEC: Minimum seconds between KV writes (default: 85).
- *     With the desktop watcher's default 30s poll interval, an 85s floor writes
- *     on every 3rd tick (~90s → ≤960 writes/24h), staying safely within
- *     Cloudflare Workers KV's 1,000 writes/day Free plan limit. Set to "0" to
- *     disable throttling on paid plans.
+ *   - MIN_WRITE_INTERVAL_SEC: Minimum seconds between normal KV writes (default: 95).
+ *     With the desktop watcher's default 30s poll interval, a 95s floor writes
+ *     on every 4th tick (~120s → ~720 writes/24h), leaving ~280 writes/day of
+ *     headroom for instant post-compaction `force: true` pushes (which use a 5s
+ *     anti-spam floor) while staying safely within Cloudflare Workers KV's
+ *     1,000 writes/day Free plan limit. Set to "0" to disable throttling on paid plans.
  *
  * Endpoints:
  *   - GET  /health
@@ -23,8 +24,10 @@ const JSON_HEADERS = {
   "cache-control": "no-store",
 };
 
-const DEFAULT_MIN_WRITE_INTERVAL_SEC = 85;
+const DEFAULT_MIN_WRITE_INTERVAL_SEC = 95;
+const FORCE_MIN_WRITE_INTERVAL_MS = 5000;
 let lastWriteAt = 0;
+let lastWrittenBody = null;
 
 function getMinWriteIntervalMs(env) {
   if (env && env.MIN_WRITE_INTERVAL_SEC !== undefined && env.MIN_WRITE_INTERVAL_SEC !== "") {
@@ -78,8 +81,9 @@ export default {
           headers: JSON_HEADERS,
         });
       }
+      let parsedBody;
       try {
-        JSON.parse(body);
+        parsedBody = JSON.parse(body);
       } catch {
         return new Response(JSON.stringify({ error: "invalid_json" }), {
           status: 400,
@@ -88,15 +92,20 @@ export default {
       }
 
       const now = Date.now();
-      if (minWriteIntervalMs > 0) {
-        if (lastWriteAt > 0 && now - lastWriteAt < minWriteIntervalMs) {
+      const isForce = Boolean(parsedBody && parsedBody.force === true);
+      const effectiveIntervalMs = isForce
+        ? Math.min(minWriteIntervalMs, FORCE_MIN_WRITE_INTERVAL_MS)
+        : minWriteIntervalMs;
+
+      if (effectiveIntervalMs > 0) {
+        if (lastWriteAt > 0 && now - lastWriteAt < effectiveIntervalMs) {
           return new Response(
             JSON.stringify({ ok: true, skipped: true, reason: "throttled" }),
             { headers: JSON_HEADERS }
           );
         }
 
-        if (lastWriteAt === 0) {
+        if (lastWriteAt === 0 && !isForce) {
           const prev = await env.STATUS_KV.getWithMetadata("latest", { cacheTtl: 30 });
           let prevAt =
             prev && prev.metadata && typeof prev.metadata.writtenAt === "number"
@@ -109,7 +118,7 @@ export default {
               if (Number.isFinite(ts)) prevAt = ts;
             } catch {}
           }
-          if (prevAt > 0 && now - prevAt < minWriteIntervalMs) {
+          if (prevAt > 0 && now - prevAt < effectiveIntervalMs) {
             lastWriteAt = prevAt;
             return new Response(
               JSON.stringify({ ok: true, skipped: true, reason: "throttled_kv" }),
@@ -124,10 +133,14 @@ export default {
         metadata: { writtenAt: now },
       });
       lastWriteAt = now;
-      return new Response(JSON.stringify({ ok: true, written: true }), { headers: JSON_HEADERS });
+      lastWrittenBody = body;
+      return new Response(JSON.stringify({ ok: true, written: true, forced: isForce }), { headers: JSON_HEADERS });
     }
 
     if (request.method === "GET" && (url.pathname === "/status" || url.pathname === "/")) {
+      if (lastWrittenBody && Date.now() - lastWriteAt < 60000) {
+        return new Response(lastWrittenBody, { headers: JSON_HEADERS });
+      }
       const raw = await env.STATUS_KV.get("latest", { cacheTtl: 30 });
       if (!raw) {
         return new Response(JSON.stringify({ empty: true, threads: [] }), {
