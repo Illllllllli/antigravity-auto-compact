@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
@@ -76,6 +77,35 @@ namespace AntigravityAutoCompact
 
         [DllImport("user32.dll")]
         public static extern bool IsIconic(IntPtr hWnd);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_KEYDOWN = 0x0100;
+        private const uint WM_KEYUP = 0x0101;
+        private const uint WM_CHAR = 0x0102;
+        private const uint WM_LBUTTONDOWN = 0x0201;
+        private const uint WM_LBUTTONUP = 0x0202;
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
@@ -204,6 +234,83 @@ namespace AntigravityAutoCompact
                 batch[i * 2 + 1].U.ki.dwFlags = 0x0004 | 0x0002;
             }
             SendInput((uint)batch.Length, batch, cbSize);
+            return true;
+        }
+
+        // Background delivery primitives targeting Antigravity's Chrome_RenderWidgetHostHWND directly.
+        // Used only when Windows has no foreground window (GetForegroundWindow() == IntPtr.Zero), e.g. minimized/idle RDP.
+        public static List<IntPtr> FindRenderWidgetHosts(IntPtr parent, int screenX, int screenY)
+        {
+            var matched = new List<IntPtr>();
+            var fallback = new List<IntPtr>();
+            try
+            {
+                EnumChildWindows(parent, (h, l) =>
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    var sb = new StringBuilder(128);
+                    GetClassName(h, sb, sb.Capacity);
+                    if (sb.ToString().IndexOf("RenderWidgetHost", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        RECT r;
+                        if (GetWindowRect(h, out r) && screenX >= r.Left && screenX <= r.Right && screenY >= r.Top && screenY <= r.Bottom)
+                            matched.Add(h);
+                        else
+                            fallback.Add(h);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            matched.Reverse();
+            fallback.Reverse();
+            var result = new List<IntPtr>(matched);
+            result.AddRange(fallback);
+            if (parent != IntPtr.Zero && !result.Contains(parent))
+                result.Add(parent);
+            return result;
+        }
+
+        public static bool CanUseBackgroundDelivery(IntPtr targetHwnd)
+        {
+            IntPtr fg = GetForegroundWindow();
+            return fg == IntPtr.Zero || fg == targetHwnd;
+        }
+
+        public static bool PostClickAt(IntPtr targetHwnd, IntPtr renderHwnd, int screenX, int screenY)
+        {
+            if (renderHwnd == IntPtr.Zero || !CanUseBackgroundDelivery(targetHwnd)) return false;
+            POINT pt = new POINT { X = screenX, Y = screenY };
+            ScreenToClient(renderHwnd, ref pt);
+            IntPtr lParam = (IntPtr)(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
+            PostMessage(renderHwnd, WM_LBUTTONDOWN, (IntPtr)1, lParam);
+            Thread.Sleep(20);
+            PostMessage(renderHwnd, WM_LBUTTONUP, IntPtr.Zero, lParam);
+            return true;
+        }
+
+        public static bool PostTypeUnicode(IntPtr targetHwnd, IntPtr renderHwnd, string text, int delayMs)
+        {
+            if (string.IsNullOrEmpty(text)) return true;
+            if (renderHwnd == IntPtr.Zero || !CanUseBackgroundDelivery(targetHwnd)) return false;
+            int step = delayMs > 0 ? delayMs : 6;
+            foreach (char c in text)
+            {
+                if (!CanUseBackgroundDelivery(targetHwnd)) return false;
+                PostMessage(renderHwnd, WM_CHAR, (IntPtr)c, (IntPtr)1);
+                Thread.Sleep(step);
+            }
+            return true;
+        }
+
+        public static bool PostKey(IntPtr targetHwnd, IntPtr renderHwnd, ushort vk, ushort scan)
+        {
+            if (renderHwnd == IntPtr.Zero || !CanUseBackgroundDelivery(targetHwnd)) return false;
+            uint downLp = ((uint)scan << 16) | 1u;
+            uint upLp = ((uint)scan << 16) | 1u | 0xC0000000u;
+            PostMessage(renderHwnd, WM_KEYDOWN, (IntPtr)vk, (IntPtr)unchecked((int)downLp));
+            Thread.Sleep(20);
+            PostMessage(renderHwnd, WM_KEYUP, (IntPtr)vk, (IntPtr)unchecked((int)upLp));
             return true;
         }
     }
@@ -562,10 +669,13 @@ namespace AntigravityAutoCompact
             return GetInputTextSafe(inputEl).Trim().Length > 0;
         }
 
-        private static bool TryClickInputSendButton(IntPtr hwnd, AutomationElement root, AutomationElement inputEl, Rect inputRect, out string clickedName)
+        private static bool TryClickInputSendButton(
+            IntPtr hwnd, AutomationElement root, AutomationElement inputEl, Rect inputRect,
+            bool bgMode, IntPtr bgHwnd, out string clickedName)
         {
             clickedName = "";
-            if (Native.GetForegroundWindow() != hwnd) return false;
+            if (!bgMode && Native.GetForegroundWindow() != hwnd) return false;
+            if (bgMode && !Native.CanUseBackgroundDelivery(hwnd)) return false;
             AutomationElement searchRoot = FindInputCardContainer(inputEl, root, inputRect) ?? root;
             AutomationElement best = null;
             Rect bestRect = Rect.Empty;
@@ -603,7 +713,27 @@ namespace AntigravityAutoCompact
 
             if (best == null) return false;
             clickedName = bestName.Replace("|", "/");
-            if (!Native.SafeClickAt(hwnd, (int)(bestRect.X + bestRect.Width / 2.0), (int)(bestRect.Y + bestRect.Height / 2.0)))
+            int cx = (int)(bestRect.X + bestRect.Width / 2.0);
+            int cy = (int)(bestRect.Y + bestRect.Height / 2.0);
+            if (bgMode)
+            {
+                try
+                {
+                    object ip;
+                    if (best.TryGetCurrentPattern(InvokePattern.Pattern, out ip))
+                        ((InvokePattern)ip).Invoke();
+                }
+                catch { }
+                Thread.Sleep(180);
+                if (Native.CanUseBackgroundDelivery(hwnd) && IsInputNonEmpty(inputEl))
+                {
+                    Native.PostClickAt(hwnd, bgHwnd, cx, cy);
+                    Thread.Sleep(150);
+                }
+                return true;
+            }
+
+            if (!Native.SafeClickAt(hwnd, cx, cy))
                 return false;
             Thread.Sleep(150);
             if (Native.GetForegroundWindow() == hwnd && IsInputNonEmpty(inputEl))
@@ -705,15 +835,56 @@ namespace AntigravityAutoCompact
         private static bool TryClickForceSendOnce(
             IntPtr hwnd, AutomationElement root, AutomationElement inputEl, Rect inputRect,
             string slashCmd, bool requireMatch, string transcriptPath, long beforeLen,
-            out string clickedLabel)
+            bool bgMode, IntPtr bgHwnd, out string clickedLabel)
         {
             clickedLabel = "";
-            if (Native.GetForegroundWindow() != hwnd) return false;
+            if (!bgMode && Native.GetForegroundWindow() != hwnd) return false;
+            if (bgMode && !Native.CanUseBackgroundDelivery(hwnd)) return false;
             Rect r1;
             string l1;
             AutomationElement b1 = FindForceSendButton(root, inputEl, inputRect, slashCmd, requireMatch, out r1, out l1);
             if (b1 == null) return false;
             clickedLabel = l1;
+
+            if (bgMode)
+            {
+                try
+                {
+                    object ip1;
+                    if (b1.TryGetCurrentPattern(InvokePattern.Pattern, out ip1))
+                        ((InvokePattern)ip1).Invoke();
+                }
+                catch { }
+                Thread.Sleep(240);
+
+                if (!Native.CanUseBackgroundDelivery(hwnd)) return true;
+                if (HasTranscriptAcceptedCompact(transcriptPath, beforeLen, slashCmd)) return true;
+
+                Rect r2b;
+                string l2b;
+                AutomationElement b2b = FindForceSendButton(root, inputEl, inputRect, slashCmd, requireMatch, out r2b, out l2b);
+                if (b2b == null) return true;
+
+                Native.PostClickAt(hwnd, bgHwnd, (int)(r2b.X + r2b.Width / 2.0), (int)(r2b.Y + r2b.Height / 2.0));
+                Thread.Sleep(200);
+                if (HasTranscriptAcceptedCompact(transcriptPath, beforeLen, slashCmd)) return true;
+
+                Rect r3b;
+                string l3b;
+                AutomationElement b3b = FindForceSendButton(root, inputEl, inputRect, slashCmd, requireMatch, out r3b, out l3b);
+                if (b3b != null)
+                {
+                    try
+                    {
+                        object ip3;
+                        if (b3b.TryGetCurrentPattern(InvokePattern.Pattern, out ip3))
+                            ((InvokePattern)ip3).Invoke();
+                    }
+                    catch { }
+                    Thread.Sleep(150);
+                }
+                return true;
+            }
 
             if (!Native.SafeClickAt(hwnd, (int)(r1.X + r1.Width / 2.0), (int)(r1.Y + r1.Height / 2.0)))
                 return false;
@@ -884,11 +1055,21 @@ namespace AntigravityAutoCompact
                 Thread.Sleep(180);
             }
 
-            // Hard Gate 1: Refuse to do anything if Windows denies foreground focus to Antigravity
+            // Hard Gate 1: Try foreground focus first. If denied because another app holds focus, abort safely.
+            // Only when NO foreground window exists at all (GetForegroundWindow() == IntPtr.Zero, e.g. minimized/idle RDP),
+            // switch to zero-focus background delivery targeting Antigravity's Chrome_RenderWidgetHostHWND directly.
+            bool bgMode = false;
             if (!Native.EnsureForeground(hwnd, 3))
             {
-                if (wasMinimized) Native.ShowWindow(hwnd, 6);
-                return "SKIP:NOT_FOREGROUND|ms=" + totalSw.ElapsedMilliseconds;
+                if (Native.GetForegroundWindow() == IntPtr.Zero)
+                {
+                    bgMode = true;
+                }
+                else
+                {
+                    if (wasMinimized) Native.ShowWindow(hwnd, 6);
+                    return "SKIP:NOT_FOREGROUND|ms=" + totalSw.ElapsedMilliseconds;
+                }
             }
             Thread.Sleep(60);
 
@@ -903,26 +1084,40 @@ namespace AntigravityAutoCompact
 
             if (switched)
             {
-                if (Native.GetForegroundWindow() != hwnd)
+                if (!bgMode && Native.GetForegroundWindow() != hwnd)
                     return "SKIP:LOST_FOCUS|ms=" + totalSw.ElapsedMilliseconds;
+                if (bgMode && !Native.CanUseBackgroundDelivery(hwnd))
+                    return "SKIP:LOST_FOCUS|bg=1|ms=" + totalSw.ElapsedMilliseconds;
                 if (!SwitchToConversation(hwnd, root, cidLower, targetEntry.Element, 500))
                     return "SKIP:SWITCH_FAILED";
                 Thread.Sleep(160);
             }
 
-            if (Native.GetForegroundWindow() != hwnd)
+            if (!bgMode && Native.GetForegroundWindow() != hwnd)
                 return "SKIP:LOST_FOCUS|ms=" + totalSw.ElapsedMilliseconds;
+            if (bgMode && !Native.CanUseBackgroundDelivery(hwnd))
+                return "SKIP:LOST_FOCUS|bg=1|ms=" + totalSw.ElapsedMilliseconds;
 
             AutomationElement inputEl = WaitForChatInput(root, 800);
             if (inputEl == null) return "ERR:INPUT_NOT_FOUND";
 
             if (IsInputNonEmpty(inputEl))
             {
-                RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, restoreView);
+                RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, restoreView, bgMode);
                 return "SKIP:DRAFT_PRESENT|ms=" + totalSw.ElapsedMilliseconds;
             }
 
             Rect ir = inputEl.Current.BoundingRectangle;
+            int clickX = (int)(ir.X + Math.Min(ir.Width / 2.0, 120.0));
+            int clickY = (int)(ir.Y + ir.Height / 2.0);
+            IntPtr bgHwnd = IntPtr.Zero;
+            List<IntPtr> bgCandidates = null;
+            if (bgMode)
+            {
+                bgCandidates = Native.FindRenderWidgetHosts(hwnd, clickX, clickY);
+                if (bgCandidates.Count > 0) bgHwnd = bgCandidates[0];
+            }
+
             long beforeLen = GetFileLengthSafe(transcriptPath);
             string slashCmd = (text ?? "/compact").Trim();
             string suffixText = "";
@@ -938,10 +1133,10 @@ namespace AntigravityAutoCompact
             string forceLabel = "";
 
             // Pre-check: if a queued /compact already exists in the queue bar, force-send it instead of stacking duplicates
-            if (forceSend && Native.GetForegroundWindow() == hwnd)
+            if (forceSend && (bgMode ? Native.CanUseBackgroundDelivery(hwnd) : Native.GetForegroundWindow() == hwnd))
             {
                 string existingLbl;
-                if (TryClickForceSendOnce(hwnd, root, inputEl, ir, slashCmd, true, transcriptPath, beforeLen, out existingLbl))
+                if (TryClickForceSendOnce(hwnd, root, inputEl, ir, slashCmd, true, transcriptPath, beforeLen, bgMode, bgHwnd, out existingLbl))
                 {
                     forceClicked = true;
                     forceLabel = existingLbl;
@@ -952,52 +1147,95 @@ namespace AntigravityAutoCompact
 
             if (!forceClicked)
             {
-                // Hard Gate 2: Target input point (left-of-center to avoid right-side icons on compact screens) must be unoccluded and owned by Antigravity
-                try { inputEl.SetFocus(); } catch { }
-                int clickX = (int)(ir.X + Math.Min(ir.Width / 2.0, 120.0));
-                int clickY = (int)(ir.Y + ir.Height / 2.0);
-                if (!Native.SafeClickAt(hwnd, clickX, clickY))
-                    return "SKIP:NOT_FOREGROUND|ms=" + totalSw.ElapsedMilliseconds;
-                Thread.Sleep(50);
-
-                string oldClip = null;
-                try { if (Clipboard.ContainsText()) oldClip = Clipboard.GetText(); } catch { }
-
-                // Hard Gate 3: Every single keystroke checks foreground == Antigravity
-                bool inputOk =
-                    Native.SafeSendKeys(hwnd, "^a") && SleepOk(25) &&
-                    Native.SafeSendKeys(hwnd, "{BACKSPACE}") && SleepOk(30) &&
-                    Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
-
-                // Guarded one-time retry if the first slash typing batch was dropped while still foreground
-                if (inputOk && Native.GetForegroundWindow() == hwnd && !IsInputNonEmpty(inputEl))
+                if (bgMode)
                 {
-                    try { inputEl.SetFocus(); } catch { }
-                    if (Native.SafeClickAt(hwnd, clickX, clickY))
+                    bool sawTyped = false;
+                    foreach (IntPtr candHwnd in bgCandidates)
                     {
+                        if (!Native.CanUseBackgroundDelivery(hwnd))
+                        {
+                            RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, restoreView, true);
+                            return "SKIP:LOST_FOCUS|bg=1|ms=" + totalSw.ElapsedMilliseconds;
+                        }
+                        try { inputEl.SetFocus(); } catch { }
                         Thread.Sleep(50);
-                        inputOk = Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
+                        if (!Native.PostClickAt(hwnd, candHwnd, clickX, clickY)) continue;
+                        Thread.Sleep(70);
+                        if (!Native.PostTypeUnicode(hwnd, candHwnd, slashCmd, 8)) continue;
+                        Thread.Sleep(220);
+                        if (IsInputNonEmpty(inputEl))
+                        {
+                            bgHwnd = candHwnd;
+                            sawTyped = true;
+                            break;
+                        }
                     }
-                    else
+
+                    if (!sawTyped)
                     {
-                        inputOk = false;
+                        RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, restoreView, true);
+                        return "SKIP:NOT_FOREGROUND|bg=fail|ms=" + totalSw.ElapsedMilliseconds;
+                    }
+
+                    bool bgOk = Native.PostKey(hwnd, bgHwnd, 0x0D, 0x1C) && SleepOk(160);
+                    if (bgOk && suffixText.Length > 0)
+                        bgOk = Native.PostTypeUnicode(hwnd, bgHwnd, suffixText, 4) && SleepOk(140);
+
+                    if (!bgOk)
+                    {
+                        RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, restoreView, true);
+                        return "SKIP:LOST_FOCUS|bg=1|ms=" + totalSw.ElapsedMilliseconds;
                     }
                 }
-
-                if (inputOk)
-                    inputOk = Native.SafeSendKeys(hwnd, "{ENTER}") && SleepOk(150);
-
-                if (inputOk && suffixText.Length > 0)
+                else
                 {
-                    try { Clipboard.SetText(suffixText); } catch { }
-                    Thread.Sleep(40);
-                    inputOk = Native.SafeSendKeys(hwnd, "^v") && SleepOk(120);
-                }
+                    // Hard Gate 2: Target input point (left-of-center to avoid right-side icons on compact screens) must be unoccluded and owned by Antigravity
+                    try { inputEl.SetFocus(); } catch { }
+                    if (!Native.SafeClickAt(hwnd, clickX, clickY))
+                        return "SKIP:NOT_FOREGROUND|ms=" + totalSw.ElapsedMilliseconds;
+                    Thread.Sleep(50);
 
-                if (!inputOk)
-                {
+                    string oldClip = null;
+                    try { if (Clipboard.ContainsText()) oldClip = Clipboard.GetText(); } catch { }
+
+                    // Hard Gate 3: Every single keystroke checks foreground == Antigravity
+                    bool inputOk =
+                        Native.SafeSendKeys(hwnd, "^a") && SleepOk(25) &&
+                        Native.SafeSendKeys(hwnd, "{BACKSPACE}") && SleepOk(30) &&
+                        Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
+
+                    // Guarded one-time retry if the first slash typing batch was dropped while still foreground
+                    if (inputOk && Native.GetForegroundWindow() == hwnd && !IsInputNonEmpty(inputEl))
+                    {
+                        try { inputEl.SetFocus(); } catch { }
+                        if (Native.SafeClickAt(hwnd, clickX, clickY))
+                        {
+                            Thread.Sleep(50);
+                            inputOk = Native.SafeTypeUnicode(hwnd, slashCmd) && SleepOk(200);
+                        }
+                        else
+                        {
+                            inputOk = false;
+                        }
+                    }
+
+                    if (inputOk)
+                        inputOk = Native.SafeSendKeys(hwnd, "{ENTER}") && SleepOk(150);
+
+                    if (inputOk && suffixText.Length > 0)
+                    {
+                        try { Clipboard.SetText(suffixText); } catch { }
+                        Thread.Sleep(40);
+                        inputOk = Native.SafeSendKeys(hwnd, "^v") && SleepOk(120);
+                    }
+
+                    if (!inputOk)
+                    {
+                        try { if (oldClip != null) Clipboard.SetText(oldClip); } catch { }
+                        return "SKIP:LOST_FOCUS|ms=" + totalSw.ElapsedMilliseconds;
+                    }
+
                     try { if (oldClip != null) Clipboard.SetText(oldClip); } catch { }
-                    return "SKIP:LOST_FOCUS|ms=" + totalSw.ElapsedMilliseconds;
                 }
 
                 // Submit: prefer the chat input's own Send/Queue button; fall back to guarded Enter
@@ -1009,27 +1247,27 @@ namespace AntigravityAutoCompact
                 catch { }
 
                 string sendBtnName;
-                if (TryClickInputSendButton(hwnd, root, inputEl, ir, out sendBtnName))
+                if (TryClickInputSendButton(hwnd, root, inputEl, ir, bgMode, bgHwnd, out sendBtnName))
                 {
                     submitMode = "btn(" + sendBtnName + ")";
-                    Thread.Sleep(150);
+                    Thread.Sleep(160);
                 }
                 else if (suffixText.Length > 0 || slashCmd.StartsWith("/"))
                 {
-                    if (!Native.SafeSendKeys(hwnd, "{ENTER}"))
-                    {
-                        try { if (oldClip != null) Clipboard.SetText(oldClip); } catch { }
-                        return "SKIP:LOST_FOCUS|ms=" + totalSw.ElapsedMilliseconds;
-                    }
-                    submitMode = "enter";
-                    Thread.Sleep(150);
+                    bool sentEnter = bgMode
+                        ? Native.PostKey(hwnd, bgHwnd, 0x0D, 0x1C)
+                        : Native.SafeSendKeys(hwnd, "{ENTER}");
+                    if (!sentEnter)
+                        return "SKIP:LOST_FOCUS" + (bgMode ? "|bg=1" : "") + "|ms=" + totalSw.ElapsedMilliseconds;
+                    submitMode = bgMode ? "bg_enter" : "enter";
+                    Thread.Sleep(160);
                 }
 
                 // One single clean retry if input still has text (no newline spam)
-                if (Native.GetForegroundWindow() == hwnd && IsInputNonEmpty(inputEl))
+                if ((bgMode ? Native.CanUseBackgroundDelivery(hwnd) : Native.GetForegroundWindow() == hwnd) && IsInputNonEmpty(inputEl))
                 {
                     string retryBtn;
-                    if (TryClickInputSendButton(hwnd, root, inputEl, ir, out retryBtn))
+                    if (TryClickInputSendButton(hwnd, root, inputEl, ir, bgMode, bgHwnd, out retryBtn))
                     {
                         submitMode += "+btn(" + retryBtn + ")";
                         Thread.Sleep(180);
@@ -1037,27 +1275,29 @@ namespace AntigravityAutoCompact
                     else
                     {
                         string rem = GetInputTextSafe(inputEl);
-                        if (rem.IndexOf('\n') < 0 && rem.IndexOf('\r') < 0 && Native.SafeSendKeys(hwnd, "{ENTER}"))
+                        bool retryEnter = rem.IndexOf('\n') < 0 && rem.IndexOf('\r') < 0 && (bgMode
+                            ? Native.PostKey(hwnd, bgHwnd, 0x0D, 0x1C)
+                            : Native.SafeSendKeys(hwnd, "{ENTER}"));
+                        if (retryEnter)
                         {
-                            submitMode += "+enter";
+                            submitMode += bgMode ? "+bg_enter" : "+enter";
                             Thread.Sleep(180);
                         }
                     }
                 }
 
-                try { if (oldClip != null) Clipboard.SetText(oldClip); } catch { }
-
                 // Handle queued force-send if the message entered the queue bar
-                if (forceSend && Native.GetForegroundWindow() == hwnd)
+                if (forceSend && (bgMode ? Native.CanUseBackgroundDelivery(hwnd) : Native.GetForegroundWindow() == hwnd))
                 {
                     var pollSw = Stopwatch.StartNew();
-                    while (pollSw.ElapsedMilliseconds < 1200)
+                    while (pollSw.ElapsedMilliseconds < 1400)
                     {
-                        if (Native.GetForegroundWindow() != hwnd) break;
+                        if (!bgMode && Native.GetForegroundWindow() != hwnd) break;
+                        if (bgMode && !Native.CanUseBackgroundDelivery(hwnd)) break;
                         // Fast path: only exit early if transcript specifically accepted our /compact USER_INPUT
                         if (HasTranscriptAcceptedCompact(transcriptPath, beforeLen, slashCmd)) break;
                         string lbl;
-                        if (TryClickForceSendOnce(hwnd, root, inputEl, ir, slashCmd, false, transcriptPath, beforeLen, out lbl))
+                        if (TryClickForceSendOnce(hwnd, root, inputEl, ir, slashCmd, false, transcriptPath, beforeLen, bgMode, bgHwnd, out lbl))
                         {
                             forceClicked = true;
                             forceLabel = lbl;
@@ -1070,7 +1310,7 @@ namespace AntigravityAutoCompact
             }
 
             // Real verification: check transcript acceptance of /compact USER_INPUT + UI state
-            bool transcriptAccepted = WaitForTranscriptAcceptance(transcriptPath, beforeLen, slashCmd, 1200);
+            bool transcriptAccepted = WaitForTranscriptAcceptance(transcriptPath, beforeLen, slashCmd, bgMode ? 2400 : 1200);
             string remainInputText = GetInputTextSafe(inputEl);
             bool inputStillHasText = remainInputText.Trim().Length > 0;
             Rect dummyRect;
@@ -1085,12 +1325,14 @@ namespace AntigravityAutoCompact
                 resultTag = forceClicked
                     ? ("OK:FORCE_SENT" + (!string.IsNullOrEmpty(forceLabel) ? "(" + forceLabel + ")" : ""))
                     : "OK:SENT";
+                if (bgMode) resultTag += "|bg=1";
             }
             else if (inputStillHasText || queueStillThere)
             {
                 resultTag = forceClicked ? "WARN:UNVERIFIED_FORCE" : (queueStillThere ? "WARN:UNVERIFIED_QUEUE" : "WARN:UNVERIFIED");
                 if (!string.IsNullOrEmpty(forceLabel))
                     resultTag += "(" + forceLabel + ")";
+                if (bgMode) resultTag += "|bg=1";
                 if (inputStillHasText)
                 {
                     string safeIn = remainInputText.Replace("\r", "\\r").Replace("\n", "\\n").Replace("|", "/").Trim();
@@ -1107,18 +1349,18 @@ namespace AntigravityAutoCompact
             else if (beforeLen >= 0)
             {
                 AutomationElement col = FindChatColumnContainer(inputEl, root, ir) ?? root;
-                resultTag = "WARN:NO_TRANSCRIPT_GROWTH|sub=" + submitMode + "|qbtns=" + DumpButtonsInRange(col, ir, ir.Y - 620, ir.Y + 6);
+                resultTag = "WARN:NO_TRANSCRIPT_GROWTH" + (bgMode ? "|bg=1" : "") + "|sub=" + submitMode + "|qbtns=" + DumpButtonsInRange(col, ir, ir.Y - 620, ir.Y + 6);
                 if (!string.IsNullOrEmpty(forceLabel))
                     resultTag += "|force=" + forceLabel;
             }
             else
             {
-                resultTag = forceClicked ? "OK:FORCE_SENT" : "OK:SENT";
+                resultTag = (forceClicked ? "OK:FORCE_SENT" : "OK:SENT") + (bgMode ? "|bg=1" : "");
             }
 
             if (restoreView)
             {
-                string restoreTag = RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, true);
+                string restoreTag = RestoreWindowState(hwnd, root, prevHwnd, prevPt, wasMinimized, switched, origCid, true, bgMode);
                 if (!string.IsNullOrEmpty(restoreTag))
                     resultTag += "|" + restoreTag;
             }
@@ -1135,19 +1377,19 @@ namespace AntigravityAutoCompact
 
         private static string RestoreWindowState(
             IntPtr hwnd, AutomationElement root, IntPtr prevHwnd, Native.POINT prevPt,
-            bool wasMinimized, bool switched, string origCid, bool restoreView)
+            bool wasMinimized, bool switched, string origCid, bool restoreView, bool bgMode)
         {
             if (!restoreView) return "";
             string tag = "";
             if (switched)
             {
                 bool restored = false;
-                if (!string.IsNullOrEmpty(origCid) && Native.EnsureForeground(hwnd, 2))
+                if (!string.IsNullOrEmpty(origCid) && (bgMode ? Native.CanUseBackgroundDelivery(hwnd) : Native.EnsureForeground(hwnd, 2)))
                 {
                     Thread.Sleep(50);
                     restored = SwitchToConversation(hwnd, root, origCid, null, 750);
                 }
-                if (!restored && Native.GetForegroundWindow() == hwnd)
+                if (!restored && !bgMode && Native.GetForegroundWindow() == hwnd)
                 {
                     Native.SafeSendKeys(hwnd, "%{LEFT}");
                     Thread.Sleep(180);
@@ -1168,9 +1410,12 @@ namespace AntigravityAutoCompact
                 }
             }
             if (wasMinimized) Native.ShowWindow(hwnd, 6);
-            Native.SetCursorPos(prevPt.X, prevPt.Y);
-            if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
-                Native.ForceForeground(prevHwnd);
+            if (!bgMode)
+            {
+                Native.SetCursorPos(prevPt.X, prevPt.Y);
+                if (prevHwnd != IntPtr.Zero && prevHwnd != hwnd)
+                    Native.ForceForeground(prevHwnd);
+            }
             return tag;
         }
     }
