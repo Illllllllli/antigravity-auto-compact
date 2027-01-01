@@ -459,8 +459,145 @@ namespace AntigravityAutoCompact
             return null;
         }
 
-        private static AutomationElement FindForceSendButton(AutomationElement root, Rect inputRect, out Rect btnRect, out string btnLabel)
+        private static bool IsAncestorOfInput(AutomationElement candidate, List<AutomationElement> inputAncestors)
         {
+            if (candidate == null || inputAncestors == null) return false;
+            foreach (var anc in inputAncestors)
+            {
+                try
+                {
+                    if (Automation.Compare(candidate, anc)) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static List<AutomationElement> CollectAncestors(AutomationElement el, AutomationElement stopAt)
+        {
+            var list = new List<AutomationElement>();
+            if (el == null) return list;
+            try
+            {
+                var walker = TreeWalker.ControlViewWalker;
+                AutomationElement cur = el;
+                for (int i = 0; i < 24 && cur != null; i++)
+                {
+                    list.Add(cur);
+                    if (stopAt != null && Automation.Compare(cur, stopAt)) break;
+                    cur = walker.GetParent(cur);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static AutomationElement FindForceSendButtonViaQueueContainer(
+            AutomationElement root, AutomationElement inputEl, Rect inputRect,
+            out Rect btnRect, out string btnLabel)
+        {
+            btnRect = Rect.Empty;
+            btnLabel = "";
+            var txtCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.TreeScope = TreeScope.Element;
+
+            var banners = new List<AutomationElement>();
+            try
+            {
+                using (cr.Activate())
+                {
+                    AutomationElementCollection txts = root.FindAll(TreeScope.Descendants, txtCond);
+                    foreach (AutomationElement t in txts)
+                    {
+                        string tn = t.Cached.Name ?? "";
+                        if (!QueuedBannerRegex.IsMatch(tn)) continue;
+                        Rect r = t.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                        // Ignore queued text in unrelated columns or below the chat input
+                        if (r.Bottom > inputRect.Y + 6) continue;
+                        if (r.Right < inputRect.X - 40 || r.X > inputRect.Right + 60) continue;
+                        banners.Add(t);
+                    }
+                }
+            }
+            catch { }
+
+            if (banners.Count == 0) return null;
+
+            List<AutomationElement> inputAncestors = CollectAncestors(inputEl, root);
+            var walker = TreeWalker.ControlViewWalker;
+
+            foreach (AutomationElement banner in banners)
+            {
+                try
+                {
+                    AutomationElement container = banner;
+                    for (int depth = 1; depth <= 6; depth++)
+                    {
+                        container = walker.GetParent(container);
+                        if (container == null) break;
+                        if (Automation.Compare(container, root)) break;
+                        // Stop as soon as we reach an ancestor that also contains the chat input box
+                        if (IsAncestorOfInput(container, inputAncestors)) break;
+
+                        Rect cRect = container.Current.BoundingRectangle;
+                        if (!cRect.IsEmpty && cRect.Bottom > inputRect.Y + 12) break;
+
+                        AutomationElement best = null;
+                        Rect bestRect = Rect.Empty;
+                        string bestName = "";
+                        bool bestExplicit = false;
+
+                        using (cr.Activate())
+                        {
+                            AutomationElementCollection btns = container.FindAll(TreeScope.Descendants, btnCond);
+                            foreach (AutomationElement b in btns)
+                            {
+                                string bn = (b.Cached.Name ?? "").Trim();
+                                if (!ForceBtnRegex.IsMatch(bn)) continue;
+                                Rect r = b.Cached.BoundingRectangle;
+                                if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
+                                if (r.Bottom > inputRect.Y + 6) continue;
+                                bool isExplicit = ExplicitForceBtnRegex.IsMatch(bn);
+                                if (best == null ||
+                                    (isExplicit && !bestExplicit) ||
+                                    (isExplicit == bestExplicit && r.Y > bestRect.Y))
+                                {
+                                    best = b;
+                                    bestRect = r;
+                                    bestName = bn;
+                                    bestExplicit = isExplicit;
+                                }
+                            }
+                        }
+
+                        if (best != null)
+                        {
+                            btnRect = bestRect;
+                            btnLabel = bestName.Replace("|", "/") + "[tree:L" + depth + "]@dy=" + (int)(inputRect.Y - bestRect.Y);
+                            return best;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return null;
+        }
+
+        private static AutomationElement FindForceSendButton(
+            AutomationElement root, AutomationElement inputEl, Rect inputRect,
+            out Rect btnRect, out string btnLabel)
+        {
+            // Strategy 1 (Primary): Structural UIA tree lookup anchored on the queued-message banner container
+            AutomationElement treeBtn = FindForceSendButtonViaQueueContainer(root, inputEl, inputRect, out btnRect, out btnLabel);
+            if (treeBtn != null) return treeBtn;
+
+            // Strategy 2 (Fallback): Tightened geometric lookup strictly above inputRect within chat column
             btnRect = Rect.Empty;
             btnLabel = "";
             AutomationElement best = null;
@@ -483,11 +620,9 @@ namespace AntigravityAutoCompact
                         if (!ForceBtnRegex.IsMatch(bn)) continue;
                         Rect r = b.Cached.BoundingRectangle;
                         if (r.IsEmpty || r.Width <= 0 || r.Height <= 0) continue;
-                        // Queued-message bar sits strictly above the chat input box and within the chat column
                         if (r.Y < inputRect.Y - 620 || r.Bottom > inputRect.Y + 6) continue;
                         if (r.X < inputRect.X - 40 || r.Right > inputRect.Right + 60) continue;
                         bool isExplicit = ExplicitForceBtnRegex.IsMatch(bn);
-                        // Prefer explicit force-send labels; tie-break by closest to input box (largest Y)
                         if (best == null ||
                             (isExplicit && !bestExplicit) ||
                             (isExplicit == bestExplicit && r.Y > bestRect.Y))
@@ -503,7 +638,7 @@ namespace AntigravityAutoCompact
             catch { }
             btnRect = bestRect;
             if (best != null)
-                btnLabel = bestName.Replace("|", "/") + "@dy=" + (int)(inputRect.Y - bestRect.Y);
+                btnLabel = bestName.Replace("|", "/") + "[geo]@dy=" + (int)(inputRect.Y - bestRect.Y);
             return best;
         }
 
@@ -650,19 +785,19 @@ namespace AntigravityAutoCompact
             return false;
         }
 
-        private static bool HasForceSendButton(AutomationElement root, Rect inputRect)
+        private static bool HasForceSendButton(AutomationElement root, AutomationElement inputEl, Rect inputRect)
         {
             Rect dummy;
             string dummyLabel;
-            return FindForceSendButton(root, inputRect, out dummy, out dummyLabel) != null;
+            return FindForceSendButton(root, inputEl, inputRect, out dummy, out dummyLabel) != null;
         }
 
-        private static bool TryClickForceSendOnce(AutomationElement root, Rect inputRect, out string clickedLabel)
+        private static bool TryClickForceSendOnce(AutomationElement root, AutomationElement inputEl, Rect inputRect, out string clickedLabel)
         {
             clickedLabel = "";
             Rect r1;
             string l1;
-            AutomationElement b1 = FindForceSendButton(root, inputRect, out r1, out l1);
+            AutomationElement b1 = FindForceSendButton(root, inputEl, inputRect, out r1, out l1);
             if (b1 == null) return false;
             clickedLabel = l1;
 
@@ -673,7 +808,7 @@ namespace AntigravityAutoCompact
             // Re-query fresh coordinates in case the queued bar was still animating or 1st click was dropped
             Rect r2;
             string l2;
-            AutomationElement b2 = FindForceSendButton(root, inputRect, out r2, out l2);
+            AutomationElement b2 = FindForceSendButton(root, inputEl, inputRect, out r2, out l2);
             if (b2 == null) return true;
 
             // 2nd click at freshly read settled coordinates
@@ -683,7 +818,7 @@ namespace AntigravityAutoCompact
             // Final fallback: UIA InvokePattern if button still remains
             Rect r3;
             string l3;
-            AutomationElement b3 = FindForceSendButton(root, inputRect, out r3, out l3);
+            AutomationElement b3 = FindForceSendButton(root, inputEl, inputRect, out r3, out l3);
             if (b3 != null)
             {
                 try
@@ -843,7 +978,7 @@ namespace AntigravityAutoCompact
                 while (pollSw.ElapsedMilliseconds < forcePollMs)
                 {
                     string lbl;
-                    if (TryClickForceSendOnce(root, ir, out lbl))
+                    if (TryClickForceSendOnce(root, inputEl, ir, out lbl))
                     {
                         forceClicked = true;
                         forceLabel = lbl;
@@ -857,7 +992,7 @@ namespace AntigravityAutoCompact
                 if (!forceClicked && HasQueuedBanner(root, ir))
                 {
                     string lbl;
-                    if (TryClickForceSendOnce(root, ir, out lbl))
+                    if (TryClickForceSendOnce(root, inputEl, ir, out lbl))
                     {
                         forceClicked = true;
                         forceLabel = lbl;
@@ -867,7 +1002,7 @@ namespace AntigravityAutoCompact
             }
 
             bool inputStillHasText = IsInputNonEmpty(inputEl);
-            bool queueBtnThere = forceSend && HasForceSendButton(root, ir);
+            bool queueBtnThere = forceSend && HasForceSendButton(root, inputEl, ir);
             bool queueBannerThere = forceSend && !queueBtnThere && HasQueuedBanner(root, ir);
             bool queueStillThere = queueBtnThere || queueBannerThere;
 
