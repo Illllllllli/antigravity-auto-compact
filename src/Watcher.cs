@@ -47,6 +47,7 @@ namespace AntigravityAutoCompact
         private readonly Action _onStatusChanged;
         private readonly Dictionary<string, DateTime> _cooldownUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly object _snapLock = new object();
+        private readonly TokenStatsStore _statsStore = new TokenStatsStore();
         private List<ThreadSnapshot> _recentThreads = new List<ThreadSnapshot>();
         private Dictionary<string, SidebarInfo> _cachedSidebar = new Dictionary<string, SidebarInfo>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastTitleFetchUtc = DateTime.MinValue;
@@ -109,6 +110,7 @@ namespace AntigravityAutoCompact
                         _recentThreads = snapshots;
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
+                    _statsStore.Refresh(BrainDir, _cachedSidebar, cfg);
                     NotifyStatus();
                 }
                 catch { }
@@ -123,6 +125,16 @@ namespace AntigravityAutoCompact
         {
             lock (_snapLock)
                 return new List<ThreadSnapshot>(_recentThreads);
+        }
+
+        public UsageSummarySnapshot GetUsageSummary()
+        {
+            return _statsStore.GetLatest();
+        }
+
+        public UsageSummarySnapshot RefreshUsageNow()
+        {
+            return _statsStore.Refresh(BrainDir, _cachedSidebar, AppConfig.Load());
         }
 
         public bool IsPaused
@@ -316,6 +328,21 @@ namespace AntigravityAutoCompact
                 });
             }
 
+            var usageSnap = _statsStore.GetLatest();
+            var usageDict = new Dictionary<string, object>
+            {
+                { "h5_in", usageSnap.Win5h.InputTokens },
+                { "h5_out", usageSnap.Win5h.OutputTokens },
+                { "h5_cache", usageSnap.Win5h.CacheReadTokens },
+                { "h5_turns", usageSnap.Win5h.Turns },
+                { "h5_est_pct", usageSnap.Win5h.EstQuotaPct >= 0 ? (object)Math.Round(usageSnap.Win5h.EstQuotaPct, 1) : null },
+                { "d7_in", usageSnap.Win7d.InputTokens },
+                { "d7_out", usageSnap.Win7d.OutputTokens },
+                { "d7_cache", usageSnap.Win7d.CacheReadTokens },
+                { "d7_turns", usageSnap.Win7d.Turns },
+                { "d7_est_pct", usageSnap.Win7d.EstQuotaPct >= 0 ? (object)Math.Round(usageSnap.Win7d.EstQuotaPct, 1) : null }
+            };
+
             var payload = new Dictionary<string, object>
             {
                 { "version", AppConfig.AppVersion },
@@ -324,6 +351,7 @@ namespace AntigravityAutoCompact
                 { "max_ctx_k", maxCtxK },
                 { "compacted_count", compacted },
                 { "default_threshold_k", defThresh / 1000 },
+                { "usage", usageDict },
                 { "threads", threadList }
             };
             if (forceSync) payload["force"] = true;
@@ -462,6 +490,7 @@ namespace AntigravityAutoCompact
 
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
+                    _statsStore.Refresh(BrainDir, _cachedSidebar, cfg);
                     NotifyStatus();
                     PushSyncSnapshotAsync(cfg, snapshots, firstSync);
                     firstSync = false;

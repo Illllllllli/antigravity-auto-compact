@@ -1,5 +1,7 @@
 auto_compact.log
 status.json
+token_stats_cache.json
+token_stats_cache.json.tmp
 paused.flag
 keep-console.log
 AntigravityAutoCompact.exe

@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.4.10";
+        public const string AppVersion = "2.5.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -24,6 +24,8 @@ namespace AntigravityAutoCompact
         public bool RestorePreviousView = true;
         public string SyncUrl = "";
         public string SyncToken = "";
+        public double QuotaCap5hQu = 0;
+        public double QuotaCap7dQu = 0;
         public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -79,6 +81,8 @@ namespace AntigravityAutoCompact
                 cfg.RestorePreviousView = GetBool(dict, "restore_previous_view", cfg.RestorePreviousView);
                 cfg.SyncUrl = GetStr(dict, "sync_url", cfg.SyncUrl).Trim();
                 cfg.SyncToken = GetStr(dict, "sync_token", cfg.SyncToken).Trim();
+                cfg.QuotaCap5hQu = Math.Max(0, GetDouble(dict, "quota_cap_5h_qu", cfg.QuotaCap5hQu));
+                cfg.QuotaCap7dQu = Math.Max(0, GetDouble(dict, "quota_cap_7d_qu", cfg.QuotaCap7dQu));
 
                 object ovObj;
                 if (dict.TryGetValue("thread_overrides", out ovObj) && ovObj != null)
@@ -157,6 +161,10 @@ namespace AntigravityAutoCompact
                 sb.AppendFormat("  \"restore_previous_view\": {0},\r\n", cfg.RestorePreviousView ? "true" : "false");
                 sb.AppendFormat("  \"sync_url\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncUrl));
                 sb.AppendFormat("  \"sync_token\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncToken));
+                if (cfg.QuotaCap5hQu > 0)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "  \"quota_cap_5h_qu\": {0:F1},\r\n", cfg.QuotaCap5hQu);
+                if (cfg.QuotaCap7dQu > 0)
+                    sb.AppendFormat(CultureInfo.InvariantCulture, "  \"quota_cap_7d_qu\": {0:F1},\r\n", cfg.QuotaCap7dQu);
                 sb.Append("  \"thread_overrides\": {");
                 if (cfg.ThreadOverrides != null && cfg.ThreadOverrides.Count > 0)
                 {
@@ -192,6 +200,28 @@ namespace AntigravityAutoCompact
             Save(cfg);
         }
 
+        public static void CalibrateQuota(bool is5h, double currentQu, double actualUsedPct)
+        {
+            if (currentQu <= 0 || actualUsedPct <= 0 || actualUsedPct > 1000) return;
+            EnsureExists();
+            AppConfig cfg = Load();
+            double inferredCap = currentQu / (actualUsedPct / 100.0);
+            if (is5h)
+                cfg.QuotaCap5hQu = cfg.QuotaCap5hQu > 0 ? (0.7 * inferredCap + 0.3 * cfg.QuotaCap5hQu) : inferredCap;
+            else
+                cfg.QuotaCap7dQu = cfg.QuotaCap7dQu > 0 ? (0.7 * inferredCap + 0.3 * cfg.QuotaCap7dQu) : inferredCap;
+            Save(cfg);
+        }
+
+        public static void ResetQuotaCalibration()
+        {
+            EnsureExists();
+            AppConfig cfg = Load();
+            cfg.QuotaCap5hQu = 0;
+            cfg.QuotaCap7dQu = 0;
+            Save(cfg);
+        }
+
         private static string GetStr(Dictionary<string, object> d, string k, string def)
         {
             object v;
@@ -204,6 +234,14 @@ namespace AntigravityAutoCompact
             if (!d.TryGetValue(k, out v) || v == null) return def;
             int n;
             return int.TryParse(v.ToString(), out n) ? n : def;
+        }
+
+        private static double GetDouble(Dictionary<string, object> d, string k, double def)
+        {
+            object v;
+            if (!d.TryGetValue(k, out v) || v == null) return def;
+            double n;
+            return double.TryParse(v.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out n) ? n : def;
         }
 
         private static bool GetBool(Dictionary<string, object> d, string k, bool def)
