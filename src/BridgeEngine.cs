@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -140,6 +141,8 @@ namespace AntigravityAutoCompact
             {
                 if (sub == "list" || sub == "ls")
                     return HandleList(args, cfg, outFile);
+                if (sub == "read" || sub == "tail" || sub == "cat")
+                    return HandleRead(args, cfg, outFile);
                 if (sub == "send")
                     return HandleSend(args, cfg, outFile);
                 if (sub == "reset")
@@ -164,6 +167,8 @@ namespace AntigravityAutoCompact
                 "Antigravity Auto-Compact Cross-App Bridge (v" + AppConfig.AppVersion + ")\r\n" +
                 "Usage:\r\n" +
                 "  AntigravityAutoCompact.exe --bridge list [--project <keyword>] [--app all|antigravity|codex] [--json] [--out <file>]\r\n" +
+                "  AntigravityAutoCompact.exe --bridge read [--app <codex|antigravity>] --id <uuid_or_prefix>\r\n" +
+                "      [--last <n>] [--max-chars <n>] [--include-tools] [--full] [--json] [--out <file>]\r\n" +
                 "  AntigravityAutoCompact.exe --bridge send --to <codex|antigravity> --id <uuid_or_prefix> (--message <text> | --file <path>)\r\n" +
                 "      [--from-app <antigravity|codex>] [--from-id <uuid>] [--from-title <title>]\r\n" +
                 "      [--kind <sync|review|question|handoff|reply|note>] [--max-rounds <n>] [--wait-sec <n>] [--no-envelope] [--out <file>]\r\n" +
@@ -278,6 +283,702 @@ namespace AntigravityAutoCompact
             }
             WriteOutput(sb.ToString().TrimEnd(), outFile);
             return 0;
+        }
+
+        private sealed class BridgeReadMessage
+        {
+            public string Role = "";
+            public string TimeLocal = "";
+            public string Phase = "";
+            public string Text = "";
+            public bool IsToolSummary;
+        }
+
+        private static int HandleRead(string[] args, AppConfig cfg, string outFile)
+        {
+            if (!cfg.BridgeEnabled)
+            {
+                WriteOutput("ERR:BRIDGE_DISABLED (enable bridge_enabled in config.json)", outFile);
+                return 3;
+            }
+
+            string idInput = GetFlagValue(args, "--id", "").Trim();
+            if (string.IsNullOrEmpty(idInput))
+            {
+                WriteOutput("ERR:MISSING_ID (pass --id <uuid_or_prefix>)", outFile);
+                return 2;
+            }
+
+            string rawApp = GetFlagValue(args, "--app", "");
+            if (string.IsNullOrEmpty(rawApp)) rawApp = GetFlagValue(args, "--from", "");
+            if (string.IsNullOrEmpty(rawApp)) rawApp = GetFlagValue(args, "--target", "");
+            string app = NormalizeApp(rawApp);
+
+            int lastN = 8;
+            int parsedLast;
+            if (int.TryParse(GetFlagValue(args, "--last", "8"), out parsedLast))
+                lastN = Math.Max(1, Math.Min(100, parsedLast));
+
+            int maxChars = 2000;
+            int parsedMax;
+            if (int.TryParse(GetFlagValue(args, "--max-chars", "2000"), out parsedMax))
+                maxChars = parsedMax <= 0 ? 0 : Math.Max(100, Math.Min(50000, parsedMax));
+
+            bool includeTools = HasFlag(args, "--include-tools");
+            bool useFull = HasFlag(args, "--full");
+            bool asJson = HasFlag(args, "--json");
+
+            string resolvedApp = "";
+            string fullId = "";
+            string title = "";
+            string project = "";
+            string status = "idle";
+            string logPath = "";
+            string resolveErr = "";
+
+            if (app == "antigravity" || app == "codex")
+            {
+                resolvedApp = app;
+                if (!ResolveTargetForRead(app, idInput, cfg, useFull, out fullId, out title, out project, out status, out logPath, out resolveErr))
+                {
+                    WriteOutput("ERR:READ_RESOLVE " + resolveErr, outFile);
+                    return 2;
+                }
+            }
+            else
+            {
+                // Auto-detect app if --app omitted
+                string agId, agTitle, agProj, agStatus, agPath, agErr;
+                string cxId, cxTitle, cxProj, cxStatus, cxPath, cxErr;
+                bool okAg = ResolveTargetForRead("antigravity", idInput, cfg, useFull, out agId, out agTitle, out agProj, out agStatus, out agPath, out agErr);
+                bool okCx = ResolveTargetForRead("codex", idInput, cfg, useFull, out cxId, out cxTitle, out cxProj, out cxStatus, out cxPath, out cxErr);
+                if (okAg && okCx)
+                {
+                    WriteOutput("ERR:AMBIGUOUS_APP id='" + idInput + "' exists in both antigravity and codex; pass --app antigravity|codex", outFile);
+                    return 2;
+                }
+                if (okAg)
+                {
+                    resolvedApp = "antigravity"; fullId = agId; title = agTitle; project = agProj; status = agStatus; logPath = agPath;
+                }
+                else if (okCx)
+                {
+                    resolvedApp = "codex"; fullId = cxId; title = cxTitle; project = cxProj; status = cxStatus; logPath = cxPath;
+                }
+                else
+                {
+                    WriteOutput("ERR:READ_RESOLVE not found in antigravity (" + agErr + ") or codex (" + cxErr + ")", outFile);
+                    return 2;
+                }
+            }
+
+            List<BridgeReadMessage> allMsgs = resolvedApp == "antigravity"
+                ? ReadAntigravityMessages(logPath, includeTools)
+                : ReadCodexMessages(logPath, includeTools);
+
+            int totalChatMsgs = 0;
+            for (int i = 0; i < allMsgs.Count; i++)
+                if (!allMsgs[i].IsToolSummary) totalChatMsgs++;
+
+            // Select tail window containing the last N non-tool (user/assistant) messages,
+            // plus any tool summaries interleaved inside that window.
+            int startIdx = allMsgs.Count;
+            int chatCount = 0;
+            for (int i = allMsgs.Count - 1; i >= 0; i--)
+            {
+                if (!allMsgs[i].IsToolSummary)
+                {
+                    chatCount++;
+                    startIdx = i;
+                    if (chatCount >= lastN) break;
+                }
+            }
+            if (chatCount == 0 && allMsgs.Count > 0)
+                startIdx = Math.Max(0, allMsgs.Count - lastN);
+
+            var slice = new List<BridgeReadMessage>();
+            for (int i = startIdx; i < allMsgs.Count; i++)
+            {
+                var m = allMsgs[i];
+                string txt = m.Text ?? "";
+                if (maxChars > 0 && txt.Length > maxChars)
+                    txt = txt.Substring(0, maxChars) + string.Format("\n...(已截断，原文共 {0} 字符，可加 --max-chars 0 查看完整内容)", m.Text.Length);
+                slice.Add(new BridgeReadMessage
+                {
+                    Role = m.Role,
+                    TimeLocal = m.TimeLocal,
+                    Phase = m.Phase,
+                    Text = txt,
+                    IsToolSummary = m.IsToolSummary
+                });
+            }
+
+            if (asJson)
+            {
+                var msgList = new List<Dictionary<string, object>>();
+                foreach (var m in slice)
+                {
+                    msgList.Add(new Dictionary<string, object>
+                    {
+                        { "role", m.Role },
+                        { "time", m.TimeLocal },
+                        { "phase", m.Phase },
+                        { "text", m.Text }
+                    });
+                }
+                var payload = new Dictionary<string, object>
+                {
+                    { "app", resolvedApp },
+                    { "id", fullId },
+                    { "short_id", ShortIdOf(fullId) },
+                    { "title", title },
+                    { "project", project },
+                    { "status", status },
+                    { "log_path", logPath },
+                    { "total_messages", totalChatMsgs },
+                    { "returned_messages", chatCount },
+                    { "messages", msgList }
+                };
+                var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+                WriteOutput(ser.Serialize(payload), outFile);
+                return 0;
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendFormat("=== BRIDGE READ | {0} | {1} | {2} | project={3} | status={4} | showing {5}/{6} msgs ===\r\n",
+                resolvedApp,
+                ShortIdOf(fullId),
+                string.IsNullOrEmpty(title) ? ShortIdOf(fullId) : title,
+                string.IsNullOrEmpty(project) ? "-" : project,
+                status,
+                chatCount,
+                totalChatMsgs);
+            sb.AppendFormat("UUID: {0}\r\n", fullId);
+
+            if (slice.Count == 0)
+            {
+                sb.AppendLine("(no readable messages found)");
+                WriteOutput(sb.ToString().TrimEnd(), outFile);
+                return 0;
+            }
+
+            int idx = 0;
+            foreach (var m in slice)
+            {
+                idx++;
+                sb.AppendLine();
+                string roleTag = (m.Role ?? "").ToUpperInvariant();
+                if (!string.IsNullOrEmpty(m.Phase))
+                    roleTag += " (" + m.Phase + ")";
+                if (!string.IsNullOrEmpty(m.TimeLocal))
+                    sb.AppendFormat("[{0}] {1} | {2}\r\n", idx, m.TimeLocal, roleTag);
+                else
+                    sb.AppendFormat("[{0}] {1}\r\n", idx, roleTag);
+                sb.AppendLine(m.Text);
+            }
+
+            WriteOutput(sb.ToString().TrimEnd(), outFile);
+            return 0;
+        }
+
+        private static bool ResolveTargetForRead(
+            string app, string idInput, AppConfig cfg, bool useFull,
+            out string fullId, out string title, out string project, out string status, out string logPath, out string err)
+        {
+            fullId = "";
+            title = "";
+            project = "";
+            status = "idle";
+            logPath = "";
+            err = "";
+
+            string clean = idInput.Trim().ToLowerInvariant();
+            if (clean.Length < 6)
+            {
+                err = "id too short (provide full UUID or at least 6-char prefix)";
+                return false;
+            }
+
+            if (app == "antigravity")
+            {
+                if (!Directory.Exists(BrainDir))
+                {
+                    err = "brain directory not found";
+                    return false;
+                }
+                var matches = new List<string>();
+                foreach (string dir in Directory.GetDirectories(BrainDir))
+                {
+                    string name = Path.GetFileName(dir).ToLowerInvariant();
+                    if (name.Equals(clean, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matches.Clear();
+                        matches.Add(dir);
+                        break;
+                    }
+                    if (name.StartsWith(clean, StringComparison.OrdinalIgnoreCase))
+                        matches.Add(dir);
+                }
+                if (matches.Count == 0)
+                {
+                    err = "antigravity thread not found for id='" + clean + "'";
+                    return false;
+                }
+                if (matches.Count > 1)
+                {
+                    err = "ambiguous prefix '" + clean + "' matches " + matches.Count + " antigravity threads";
+                    return false;
+                }
+
+                string dirPath = matches[0];
+                fullId = Path.GetFileName(dirPath).ToLowerInvariant();
+                string compactPath = Path.Combine(dirPath, ".system_generated", "logs", "transcript.jsonl");
+                string fullPath = Path.Combine(dirPath, ".system_generated", "logs", "transcript_full.jsonl");
+                logPath = (useFull && File.Exists(fullPath)) ? fullPath : (File.Exists(compactPath) ? compactPath : fullPath);
+                if (!File.Exists(logPath))
+                {
+                    err = "transcript.jsonl not found for " + fullId;
+                    return false;
+                }
+
+                var sidebar = UiaEngine.GetSidebarInfoMap();
+                SidebarInfo sbInfo;
+                if (sidebar.TryGetValue(fullId, out sbInfo) && sbInfo != null)
+                {
+                    title = sbInfo.Title ?? "";
+                    project = sbInfo.Project ?? "";
+                }
+                if (string.IsNullOrEmpty(title)) title = ShortIdOf(fullId);
+                var info = WatcherService.InspectTranscript(compactPath, cfg.MinIdleSec);
+                status = (info == null || info.IsIdle) ? "idle" : "busy";
+                return true;
+            }
+            else
+            {
+                string codexHome = cfg.GetEffectiveCodexHome();
+                string sessionsDir = string.IsNullOrEmpty(codexHome) ? "" : Path.Combine(codexHome, "sessions");
+                if (string.IsNullOrEmpty(sessionsDir) || !Directory.Exists(sessionsDir))
+                {
+                    err = "codex sessions directory not found";
+                    return false;
+                }
+
+                var byId = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+                var stack = new Stack<string>();
+                stack.Push(sessionsDir);
+                while (stack.Count > 0)
+                {
+                    string cur = stack.Pop();
+                    try
+                    {
+                        foreach (string sub in Directory.GetDirectories(cur))
+                            stack.Push(sub);
+                        foreach (string f in Directory.GetFiles(cur, "rollout-*.jsonl"))
+                        {
+                            string fn = Path.GetFileName(f);
+                            Match m = UuidRe.Match(fn);
+                            if (!m.Success) continue;
+                            string id = m.Value.ToLowerInvariant();
+                            if (!id.StartsWith(clean, StringComparison.OrdinalIgnoreCase)) continue;
+                            var fi = new FileInfo(f);
+                            FileInfo prev;
+                            if (!byId.TryGetValue(id, out prev) || fi.LastWriteTimeUtc > prev.LastWriteTimeUtc)
+                                byId[id] = fi;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (byId.Count == 0)
+                {
+                    err = "codex rollout not found for id='" + clean + "'";
+                    return false;
+                }
+                if (byId.Count > 1 && !byId.ContainsKey(clean))
+                {
+                    err = "ambiguous prefix '" + clean + "' matches " + byId.Count + " codex threads";
+                    return false;
+                }
+
+                FileInfo targetFi = null;
+                if (byId.ContainsKey(clean))
+                {
+                    fullId = clean;
+                    targetFi = byId[clean];
+                }
+                else
+                {
+                    foreach (var kv in byId) { fullId = kv.Key; targetFi = kv.Value; break; }
+                }
+
+                logPath = targetFi.FullName;
+                string cwd = ProbeCodexCwd(logPath);
+                if (!string.IsNullOrEmpty(cwd))
+                {
+                    try { project = Path.GetFileName(cwd.TrimEnd('\\', '/')); } catch { }
+                }
+                var titles = ReadCodexSessionIndex(Path.Combine(codexHome, "session_index.jsonl"));
+                if (!titles.TryGetValue(fullId, out title) || string.IsNullOrEmpty(title))
+                    title = ShortIdOf(fullId);
+                int ageSec = Math.Max(0, (int)(DateTime.UtcNow - targetFi.LastWriteTimeUtc).TotalSeconds);
+                status = ProbeCodexIsBusy(logPath, ageSec) ? "busy" : "idle";
+                return true;
+            }
+        }
+
+        private static List<BridgeReadMessage> ReadAntigravityMessages(string filePath, bool includeTools)
+        {
+            var msgs = new List<BridgeReadMessage>();
+            var pendingTools = new List<string>();
+            string pendingToolTime = "";
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+
+            Action flushTools = () =>
+            {
+                if (pendingTools.Count == 0) return;
+                msgs.Add(new BridgeReadMessage
+                {
+                    Role = "tool",
+                    TimeLocal = pendingToolTime,
+                    Phase = "",
+                    Text = FormatToolSummary(pendingTools),
+                    IsToolSummary = true
+                });
+                pendingTools.Clear();
+                pendingToolTime = "";
+            };
+
+            try
+            {
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (line.Length < 20) continue;
+                        bool isUser = line.IndexOf("\"USER_INPUT\"", StringComparison.Ordinal) >= 0;
+                        bool isPlanner = !isUser && line.IndexOf("\"PLANNER_RESPONSE\"", StringComparison.Ordinal) >= 0;
+                        if (!isUser && !isPlanner) continue;
+
+                        Dictionary<string, object> d;
+                        try { d = ser.Deserialize<Dictionary<string, object>>(line); }
+                        catch { continue; }
+                        if (d == null) continue;
+
+                        string type = GetStr(d, "type", "");
+                        string ts = FormatIsoLocal(GetStr(d, "created_at", ""));
+
+                        if (type == "USER_INPUT")
+                        {
+                            flushTools();
+                            string raw = GetStr(d, "content", "");
+                            string cleaned = CleanAntigravityUserText(raw);
+                            if (string.IsNullOrEmpty(cleaned)) continue;
+                            msgs.Add(new BridgeReadMessage
+                            {
+                                Role = "user",
+                                TimeLocal = ts,
+                                Phase = "",
+                                Text = cleaned,
+                                IsToolSummary = false
+                            });
+                        }
+                        else if (type == "PLANNER_RESPONSE")
+                        {
+                            if (includeTools)
+                            {
+                                object tcObj;
+                                if (d.TryGetValue("tool_calls", out tcObj) && tcObj is IEnumerable && !(tcObj is string))
+                                {
+                                    foreach (object item in (IEnumerable)tcObj)
+                                    {
+                                        var tc = item as Dictionary<string, object>;
+                                        if (tc == null) continue;
+                                        string name = GetStr(tc, "name", "").Trim();
+                                        if (!string.IsNullOrEmpty(name))
+                                        {
+                                            if (string.IsNullOrEmpty(pendingToolTime)) pendingToolTime = ts;
+                                            pendingTools.Add(name);
+                                        }
+                                    }
+                                }
+                            }
+
+                            string content = GetStr(d, "content", "").Trim();
+                            if (!string.IsNullOrEmpty(content))
+                            {
+                                flushTools();
+                                msgs.Add(new BridgeReadMessage
+                                {
+                                    Role = "assistant",
+                                    TimeLocal = ts,
+                                    Phase = "",
+                                    Text = content,
+                                    IsToolSummary = false
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            flushTools();
+            return msgs;
+        }
+
+        private static List<BridgeReadMessage> ReadCodexMessages(string filePath, bool includeTools)
+        {
+            var msgs = new List<BridgeReadMessage>();
+            var fallbackMsgs = new List<BridgeReadMessage>();
+            var pendingTools = new List<string>();
+            string pendingToolTime = "";
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+
+            Action flushTools = () =>
+            {
+                if (pendingTools.Count == 0) return;
+                msgs.Add(new BridgeReadMessage
+                {
+                    Role = "tool",
+                    TimeLocal = pendingToolTime,
+                    Phase = "",
+                    Text = FormatToolSummary(pendingTools),
+                    IsToolSummary = true
+                });
+                pendingTools.Clear();
+                pendingToolTime = "";
+            };
+
+            try
+            {
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (line.Length < 25) continue;
+
+                        bool isRespItem = line.IndexOf("\"response_item\"", StringComparison.Ordinal) >= 0;
+                        bool maybeMsg = isRespItem && line.IndexOf("\"message\"", StringComparison.Ordinal) >= 0;
+                        bool maybeTool = includeTools && isRespItem
+                            && (line.IndexOf("\"custom_tool_call\"", StringComparison.Ordinal) >= 0
+                                || line.IndexOf("\"function_call\"", StringComparison.Ordinal) >= 0)
+                            && line.IndexOf("_output\"", StringComparison.Ordinal) < 0;
+                        bool maybeLegacyEvent = !isRespItem
+                            && line.IndexOf("\"event_msg\"", StringComparison.Ordinal) >= 0
+                            && (line.IndexOf("\"user_message\"", StringComparison.Ordinal) >= 0
+                                || line.IndexOf("\"agent_message\"", StringComparison.Ordinal) >= 0);
+
+                        if (!maybeMsg && !maybeTool && !maybeLegacyEvent) continue;
+
+                        Dictionary<string, object> d;
+                        try { d = ser.Deserialize<Dictionary<string, object>>(line); }
+                        catch { continue; }
+                        if (d == null) continue;
+
+                        string outerType = GetStr(d, "type", "");
+                        string ts = FormatIsoLocal(GetStr(d, "timestamp", ""));
+                        Dictionary<string, object> payload = GetSubDict(d, "payload");
+                        string pType = GetStr(payload, "type", "");
+
+                        if (outerType == "response_item")
+                        {
+                            if (pType == "message")
+                            {
+                                string role = GetStr(payload, "role", "").Trim().ToLowerInvariant();
+                                if (role != "user" && role != "assistant") continue;
+
+                                string text = ExtractCodexMessageContent(payload);
+                                if (role == "user")
+                                {
+                                    text = CleanCodexUserText(text);
+                                    if (string.IsNullOrEmpty(text)) continue;
+                                    flushTools();
+                                    msgs.Add(new BridgeReadMessage
+                                    {
+                                        Role = "user",
+                                        TimeLocal = ts,
+                                        Phase = "",
+                                        Text = text,
+                                        IsToolSummary = false
+                                    });
+                                }
+                                else
+                                {
+                                    text = StripXmlTagBlock(text, "oai-mem-citation").Trim();
+                                    if (string.IsNullOrEmpty(text)) continue;
+                                    flushTools();
+                                    msgs.Add(new BridgeReadMessage
+                                    {
+                                        Role = "assistant",
+                                        TimeLocal = ts,
+                                        Phase = GetStr(payload, "phase", "").Trim(),
+                                        Text = text,
+                                        IsToolSummary = false
+                                    });
+                                }
+                            }
+                            else if (includeTools && (pType == "custom_tool_call" || pType == "function_call"))
+                            {
+                                string tName = GetStr(payload, "name", "").Trim();
+                                if (!string.IsNullOrEmpty(tName))
+                                {
+                                    if (string.IsNullOrEmpty(pendingToolTime)) pendingToolTime = ts;
+                                    pendingTools.Add(tName);
+                                }
+                            }
+                        }
+                        else if (outerType == "event_msg" && (pType == "user_message" || pType == "agent_message"))
+                        {
+                            string txt = GetStr(payload, "message", "").Trim();
+                            if (string.IsNullOrEmpty(txt)) continue;
+                            fallbackMsgs.Add(new BridgeReadMessage
+                            {
+                                Role = pType == "user_message" ? "user" : "assistant",
+                                TimeLocal = ts,
+                                Phase = "",
+                                Text = txt,
+                                IsToolSummary = false
+                            });
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            flushTools();
+            return msgs.Count > 0 ? msgs : fallbackMsgs;
+        }
+
+        private static string ExtractCodexMessageContent(Dictionary<string, object> payload)
+        {
+            object cObj;
+            if (payload == null || !payload.TryGetValue("content", out cObj) || cObj == null)
+                return "";
+            if (cObj is string)
+                return ((string)cObj).Trim();
+
+            var sb = new StringBuilder();
+            var list = cObj as IEnumerable;
+            if (list != null)
+            {
+                foreach (object item in list)
+                {
+                    var part = item as Dictionary<string, object>;
+                    if (part == null) continue;
+                    string pt = GetStr(part, "type", "");
+                    if (pt == "input_text" || pt == "output_text" || pt == "text")
+                    {
+                        string t = GetStr(part, "text", "");
+                        if (!string.IsNullOrEmpty(t))
+                        {
+                            if (sb.Length > 0) sb.AppendLine();
+                            sb.Append(t.Trim());
+                        }
+                    }
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static string CleanAntigravityUserText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw;
+            bool hadSummary = s.IndexOf("<CONTEXT_SUMMARY>", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            int reqStart = s.IndexOf("<USER_REQUEST>", StringComparison.OrdinalIgnoreCase);
+            if (reqStart >= 0)
+            {
+                int bodyStart = reqStart + "<USER_REQUEST>".Length;
+                int reqEnd = s.IndexOf("</USER_REQUEST>", bodyStart, StringComparison.OrdinalIgnoreCase);
+                s = reqEnd >= 0 ? s.Substring(bodyStart, reqEnd - bodyStart) : s.Substring(bodyStart);
+            }
+            else
+            {
+                s = StripXmlTagBlock(s, "CONTEXT_SUMMARY");
+                s = StripXmlTagBlock(s, "ADDITIONAL_METADATA");
+                s = StripXmlTagBlock(s, "SYSTEM_MESSAGE");
+            }
+
+            s = s.Trim();
+            if (string.IsNullOrEmpty(s))
+                return hadSummary ? "(上下文已压缩 / Context compacted)" : "";
+            return s;
+        }
+
+        private static string CleanCodexUserText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Trim();
+            if (s.StartsWith("# AGENTS.md instructions", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("<permissions instructions>", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("<collaboration_mode>", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("<INSTRUCTIONS>", StringComparison.OrdinalIgnoreCase))
+            {
+                return "";
+            }
+            s = StripXmlTagBlock(s, "environment_context");
+            s = StripXmlTagBlock(s, "permissions instructions");
+            s = StripXmlTagBlock(s, "collaboration_mode");
+            s = s.Trim();
+            return s;
+        }
+
+        private static string StripXmlTagBlock(string text, string tagName)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string open = "<" + tagName + ">";
+            string close = "</" + tagName + ">";
+            int guard = 0;
+            while (guard++ < 8)
+            {
+                int i = text.IndexOf(open, StringComparison.OrdinalIgnoreCase);
+                if (i < 0) break;
+                int j = text.IndexOf(close, i + open.Length, StringComparison.OrdinalIgnoreCase);
+                if (j >= 0)
+                    text = text.Substring(0, i) + text.Substring(j + close.Length);
+                else
+                    text = text.Substring(0, i);
+            }
+            return text;
+        }
+
+        private static string FormatToolSummary(List<string> tools)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            foreach (string t in tools)
+            {
+                if (!counts.ContainsKey(t))
+                {
+                    counts[t] = 1;
+                    order.Add(t);
+                }
+                else
+                {
+                    counts[t] = counts[t] + 1;
+                }
+            }
+            var parts = new List<string>();
+            foreach (string name in order)
+            {
+                int c = counts[name];
+                parts.Add(c > 1 ? (name + " x" + c) : name);
+            }
+            return "[tools] " + string.Join(", ", parts.ToArray());
+        }
+
+        private static string FormatIsoLocal(string iso)
+        {
+            if (string.IsNullOrEmpty(iso)) return "";
+            DateTime dt;
+            if (DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dt))
+                return dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            return iso;
         }
 
         private static int HandleSend(string[] args, AppConfig cfg, string outFile)

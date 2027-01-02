@@ -97,13 +97,17 @@ Let Antigravity and ChatGPT Codex Desktop message each other directly by exact c
 # 2. List active conversations across Antigravity & Codex (optional --project filter)
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge list --project MyApp | Out-String
 
-# 3. Send a message from Antigravity to a Codex thread (or vice versa with --to antigravity)
+# 3. Read recent turns from another thread silently (zero UI focus, zero token burn on the peer)
+& "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge read `
+  --app codex --id <target-uuid-or-8char-prefix> --last 8 --out ".\peer.txt" | Out-String
+
+# 4. Send a message from Antigravity to a Codex thread (or vice versa with --to antigravity)
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge send `
   --to codex --id <target-uuid-or-8char-prefix> `
   --from-app antigravity --from-id <your-uuid> --from-title "Reviewer" `
   --kind review --file ".\message.md" | Out-String
 
-# 4. Reset the 30-minute anti-loop round counter if needed
+# 5. Reset the 30-minute anti-loop round counter if needed
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge reset | Out-String
 ```
 

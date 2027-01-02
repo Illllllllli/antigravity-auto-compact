@@ -97,13 +97,17 @@ cd antigravity-auto-compact
 # 2. 列出 Antigravity 与 Codex 两端活跃对话（可按项目关键词过滤）
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge list --project MyApp | Out-String
 
-# 3. 从 Antigravity 发消息给指定 Codex 会话（反向发给 Antigravity 则改 --to antigravity）
+# 3. 静默只读对方最近对话内容（零弹窗、不打扰对方、自动过滤巨型工具输出；可选 --include-tools / --max-chars 0 / --json）
+& "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge read `
+  --app codex --id <目标UUID或前8位> --last 8 --out ".\peer.txt" | Out-String
+
+# 4. 从 Antigravity 发消息给指定 Codex 会话（反向发给 Antigravity 则改 --to antigravity）
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge send `
   --to codex --id <目标UUID或前8位> `
   --from-app antigravity --from-id <本方UUID> --from-title "审查者" `
   --kind review --file ".\message.md" | Out-String
 
-# 4. 如需重置 30 分钟防死循环轮次计数
+# 5. 如需重置 30 分钟防死循环轮次计数
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge reset | Out-String
 ```
 

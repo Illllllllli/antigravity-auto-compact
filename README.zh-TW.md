@@ -97,13 +97,17 @@ cd antigravity-auto-compact
 # 2. 列出 Antigravity 與 Codex 兩端活躍對話（可依專案關鍵字過濾）
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge list --project MyApp | Out-String
 
-# 3. 從 Antigravity 發訊息給指定 Codex 工作階段（反向發給 Antigravity 則改 --to antigravity）
+# 3. 靜默唯讀對方最近對話內容（零彈窗、不打擾對方、自動過濾巨型工具輸出；可選 --include-tools / --max-chars 0 / --json）
+& "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge read `
+  --app codex --id <目標UUID或前8碼> --last 8 --out ".\peer.txt" | Out-String
+
+# 4. 從 Antigravity 發訊息給指定 Codex 工作階段（反向發給 Antigravity 則改 --to antigravity）
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge send `
   --to codex --id <目標UUID或前8碼> `
   --from-app antigravity --from-id <本方UUID> --from-title "審查者" `
   --kind review --file ".\message.md" | Out-String
 
-# 4. 如需重設 30 分鐘防死循環輪次計數
+# 5. 如需重設 30 分鐘防死循環輪次計數
 & "D:\antigravity-auto-compact\AntigravityAutoCompact.exe" --bridge reset | Out-String
 ```
 
