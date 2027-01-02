@@ -38,3 +38,22 @@ Save `config.json` — the watcher automatically starts pushing a tiny ~1 KB sna
 1. Install the free **Scriptable** app from the iOS App Store.
 2. Create a new script, paste [`AntigravityWidget.js`](AntigravityWidget.js), and edit the top two lines (`STATUS_URL` ending with `/status` and `SYNC_TOKEN`).
 3. Tap **Run** once to preview, then long-press your iPhone Home Screen → **+** → **Scriptable** (Small / Medium / Large) → select the script!
+
+---
+
+## Multi-Device Quota Aggregation (`/usage`, v2.6.0+)
+
+The same Cloudflare Worker also exposes `POST /usage` and `GET /usage` to aggregate Antigravity (`Gemini` / `Claude / GPT`) and local ChatGPT `Codex` usage across multiple Windows PCs without interfering with the iOS widget:
+
+- **Primary PC**: keep `sync_url` (`.../push`) and `sync_token` set — it handles both the iOS widget and multi-device usage sync automatically.
+- **Secondary PC (usage aggregation only, without overwriting the primary PC's iOS widget)**: leave `sync_url` and `sync_token` empty, and set `usage_sync_url` (`.../usage`), `usage_sync_token` (same token as primary PC), and an optional `device_name`:
+  ```json
+  {
+    "sync_url": "",
+    "sync_token": "",
+    "usage_sync_url": "https://antigravity-compact-relay.<your-subdomain>.workers.dev/usage",
+    "usage_sync_token": "YOUR_SYNC_TOKEN",
+    "device_name": "Laptop"
+  }
+  ```
+- **Per-device KV throttle**: `POST /usage` defaults to at most 1 write every **300 seconds** per device (`MIN_USAGE_WRITE_INTERVAL_SEC`), keeping KV writes well within the free tier.

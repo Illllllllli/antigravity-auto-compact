@@ -2,6 +2,10 @@ auto_compact.log
 status.json
 token_stats_cache.json
 token_stats_cache.json.tmp
+codex_stats_cache.json
+codex_stats_cache.json.tmp
+remote_usage_cache.json
+remote_usage_cache.json.tmp
 paused.flag
 keep-console.log
 AntigravityAutoCompact.exe

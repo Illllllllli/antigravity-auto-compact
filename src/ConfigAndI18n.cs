@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.5.3";
+        public const string AppVersion = "2.6.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -24,6 +24,11 @@ namespace AntigravityAutoCompact
         public bool RestorePreviousView = true;
         public string SyncUrl = "";
         public string SyncToken = "";
+        public string UsageSyncUrl = "";
+        public string UsageSyncToken = "";
+        public string CodexHome = "";
+        public string DeviceId = "";
+        public string DeviceName = "";
         public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -43,6 +48,10 @@ namespace AntigravityAutoCompact
             "  \"restore_previous_view\": true,\r\n" +
             "  \"sync_url\": \"\",\r\n" +
             "  \"sync_token\": \"\",\r\n" +
+            "  \"usage_sync_url\": \"\",\r\n" +
+            "  \"usage_sync_token\": \"\",\r\n" +
+            "  \"codex_home\": \"\",\r\n" +
+            "  \"device_name\": \"\",\r\n" +
             "  \"thread_overrides\": {}\r\n" +
             "}\r\n";
 
@@ -79,6 +88,11 @@ namespace AntigravityAutoCompact
                 cfg.RestorePreviousView = GetBool(dict, "restore_previous_view", cfg.RestorePreviousView);
                 cfg.SyncUrl = GetStr(dict, "sync_url", cfg.SyncUrl).Trim();
                 cfg.SyncToken = GetStr(dict, "sync_token", cfg.SyncToken).Trim();
+                cfg.UsageSyncUrl = GetStr(dict, "usage_sync_url", cfg.UsageSyncUrl).Trim();
+                cfg.UsageSyncToken = GetStr(dict, "usage_sync_token", cfg.UsageSyncToken).Trim();
+                cfg.CodexHome = GetStr(dict, "codex_home", cfg.CodexHome).Trim();
+                cfg.DeviceId = GetStr(dict, "device_id", cfg.DeviceId).Trim();
+                cfg.DeviceName = GetStr(dict, "device_name", cfg.DeviceName).Trim();
 
                 object ovObj;
                 if (dict.TryGetValue("thread_overrides", out ovObj) && ovObj != null)
@@ -157,6 +171,16 @@ namespace AntigravityAutoCompact
                 sb.AppendFormat("  \"restore_previous_view\": {0},\r\n", cfg.RestorePreviousView ? "true" : "false");
                 sb.AppendFormat("  \"sync_url\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncUrl));
                 sb.AppendFormat("  \"sync_token\": \"{0}\",\r\n", EscapeJsonStr(cfg.SyncToken));
+                if (!string.IsNullOrEmpty(cfg.UsageSyncUrl))
+                    sb.AppendFormat("  \"usage_sync_url\": \"{0}\",\r\n", EscapeJsonStr(cfg.UsageSyncUrl));
+                if (!string.IsNullOrEmpty(cfg.UsageSyncToken))
+                    sb.AppendFormat("  \"usage_sync_token\": \"{0}\",\r\n", EscapeJsonStr(cfg.UsageSyncToken));
+                if (!string.IsNullOrEmpty(cfg.CodexHome))
+                    sb.AppendFormat("  \"codex_home\": \"{0}\",\r\n", EscapeJsonStr(cfg.CodexHome));
+                if (!string.IsNullOrEmpty(cfg.DeviceId))
+                    sb.AppendFormat("  \"device_id\": \"{0}\",\r\n", EscapeJsonStr(cfg.DeviceId));
+                if (!string.IsNullOrEmpty(cfg.DeviceName))
+                    sb.AppendFormat("  \"device_name\": \"{0}\",\r\n", EscapeJsonStr(cfg.DeviceName));
                 sb.Append("  \"thread_overrides\": {");
                 if (cfg.ThreadOverrides != null && cfg.ThreadOverrides.Count > 0)
                 {
@@ -190,6 +214,66 @@ namespace AntigravityAutoCompact
             if (thresholdTokens.HasValue && !string.IsNullOrEmpty(shortId))
                 cfg.ThreadOverrides[shortId] = thresholdTokens.Value <= 0 ? 0 : Math.Max(10000, thresholdTokens.Value);
             Save(cfg);
+        }
+
+        public string GetEffectiveDeviceId()
+        {
+            if (!string.IsNullOrEmpty(DeviceId)) return DeviceId.Trim();
+            string seed = (Environment.MachineName ?? "pc") + "|" + (Environment.UserName ?? "user");
+            uint h = 2166136261u;
+            byte[] bytes = Encoding.UTF8.GetBytes(seed.ToLowerInvariant());
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                h ^= bytes[i];
+                h *= 16777619u;
+            }
+            return "win-" + h.ToString("x8", CultureInfo.InvariantCulture);
+        }
+
+        public string GetEffectiveDeviceName()
+        {
+            if (!string.IsNullOrEmpty(DeviceName)) return DeviceName.Trim();
+            return string.IsNullOrEmpty(Environment.MachineName) ? "This PC" : Environment.MachineName;
+        }
+
+        public string GetEffectiveCodexHome()
+        {
+            if (!string.IsNullOrEmpty(CodexHome))
+                return Environment.ExpandEnvironmentVariables(CodexHome.Trim());
+
+            string env = Environment.GetEnvironmentVariable("CODEX_HOME");
+            if (string.IsNullOrEmpty(env))
+                env = Environment.GetEnvironmentVariable("CODEX_HOME", EnvironmentVariableTarget.User);
+            if (string.IsNullOrEmpty(env))
+                env = Environment.GetEnvironmentVariable("CODEX_HOME", EnvironmentVariableTarget.Machine);
+            if (!string.IsNullOrEmpty(env))
+                return Environment.ExpandEnvironmentVariables(env.Trim());
+
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        }
+
+        public string GetUsageSyncUrl()
+        {
+            string raw = !string.IsNullOrEmpty(UsageSyncUrl) ? UsageSyncUrl.Trim() : (SyncUrl ?? "").Trim();
+            if (raw.Length == 0) return "";
+            if (raw.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("disabled", StringComparison.OrdinalIgnoreCase))
+                return "";
+            string u = raw.TrimEnd('/');
+            if (u.Length == 0) return "";
+            if (u.EndsWith("/usage", StringComparison.OrdinalIgnoreCase)) return u;
+            if (u.EndsWith("/push", StringComparison.OrdinalIgnoreCase))
+                return u.Substring(0, u.Length - 5) + "/usage";
+            if (u.EndsWith("/status", StringComparison.OrdinalIgnoreCase))
+                return u.Substring(0, u.Length - 7) + "/usage";
+            return u + "/usage";
+        }
+
+        public string GetUsageSyncToken()
+        {
+            if (!string.IsNullOrEmpty(UsageSyncToken)) return UsageSyncToken.Trim();
+            return (SyncToken ?? "").Trim();
         }
 
         private static string GetStr(Dictionary<string, object> d, string k, string def)

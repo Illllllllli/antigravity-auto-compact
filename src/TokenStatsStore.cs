@@ -89,6 +89,9 @@ namespace AntigravityAutoCompact
         public string ParentProject;
         public string SubagentRole;
         public string PrimaryModel;
+        public string DeviceId = "";
+        public string DeviceName = "";
+        public bool IsRemote;
 
         public long In5h;
         public long Cache5h;
@@ -107,10 +110,37 @@ namespace AntigravityAutoCompact
         public double EstQuota7dPct; // -1 = no official quota synced
     }
 
+    internal sealed class DeviceUsageSlice
+    {
+        public string DeviceId = "";
+        public string DeviceName = "";
+        public bool IsLocal;
+        public DateTime UpdatedAtUtc;
+        public long In5h;
+        public long Cache5h;
+        public long Out5h;
+        public int Turns5h;
+        public double Qu5h;
+        public double Share5hPct;
+        public double EstQuota5hPct = -1;
+        public long In7d;
+        public long Cache7d;
+        public long Out7d;
+        public int Turns7d;
+        public double Qu7d;
+        public double Share7dPct;
+        public double EstQuota7dPct = -1;
+    }
+
     internal sealed class PoolUsageSummary
     {
         public UsageWindowTotals Win5h = new UsageWindowTotals();
         public UsageWindowTotals Win7d = new UsageWindowTotals();
+        public UsageWindowTotals LocalWin5h = new UsageWindowTotals();
+        public UsageWindowTotals LocalWin7d = new UsageWindowTotals();
+        public DateTime OfficialFetchedAtUtc;
+        public string OfficialPlanName = "";
+        public List<DeviceUsageSlice> Devices = new List<DeviceUsageSlice>();
         public List<ThreadUsageItem> Threads = new List<ThreadUsageItem>();
     }
 
@@ -121,6 +151,16 @@ namespace AntigravityAutoCompact
         public string PlanName = "";
         public PoolUsageSummary Gemini = new PoolUsageSummary();
         public PoolUsageSummary ClaudeGpt = new PoolUsageSummary();
+        public PoolUsageSummary Codex = new PoolUsageSummary();
+        public DateTime CodexOfficialFetchedAtUtc;
+        public string CodexPlanName = "";
+        public string CodexAuthMode = "";
+        public string CodexHome = "";
+        public string LocalDeviceId = "";
+        public string LocalDeviceName = "";
+        public int ConnectedDevices = 1;
+        public bool CloudSyncEnabled;
+        public DateTime LastCloudSyncUtc;
     }
 
     internal sealed class TokenStatsStore
@@ -662,7 +702,11 @@ namespace AntigravityAutoCompact
             };
 
             snap.Gemini = BuildPoolSummaryLocked(nowUtc, sidebarMap, false, _official != null ? _official.Gemini : null);
+            snap.Gemini.OfficialFetchedAtUtc = snap.OfficialFetchedAtUtc;
+            snap.Gemini.OfficialPlanName = snap.PlanName;
             snap.ClaudeGpt = BuildPoolSummaryLocked(nowUtc, sidebarMap, true, _official != null ? _official.ClaudeGpt : null);
+            snap.ClaudeGpt.OfficialFetchedAtUtc = snap.OfficialFetchedAtUtc;
+            snap.ClaudeGpt.OfficialPlanName = snap.PlanName;
             return snap;
         }
 

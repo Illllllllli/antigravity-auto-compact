@@ -20,6 +20,7 @@ namespace AntigravityAutoCompact
         public Func<UsageSummarySnapshot> GetUsageSummary;
         public Func<bool> IsSyncingQuota;
         public Action<Action<OfficialQuotaSnapshot>> SyncOfficialQuota;
+        public Action<bool, Action> RefreshCloudUsage;
         public Action RequestRefresh;
         public Func<bool> IsAutoStart;
         public Action ToggleAutoStart;
@@ -49,13 +50,16 @@ namespace AntigravityAutoCompact
 
         private AppConfig _cfg;
         private int _activeTab;    // 0 = Monitor, 1 = Usage & Quota
-        private int _usagePool;    // 0 = Gemini, 1 = Claude & GPT
+        private int _usageApp;     // 0 = Antigravity, 1 = ChatGPT
+        private int _usagePool;    // Under Antigravity: 0 = Gemini, 1 = Claude & GPT
+        private int _usageScope;   // 0 = All Devices, 1 = Local Only
         private int _usageSort;    // 0 = 5h, 1 = Weekly
         private int _scrollOffset;
         private int _maxScroll;
         private Point _mousePos = new Point(-999, -999);
         private bool _closing;
         private string _syncErrorHint = "";
+        private bool _cloudRefreshing;
         public bool SuppressDeactivate;
 
         private UsageSummarySnapshot _usageSnap = new UsageSummarySnapshot();
@@ -69,11 +73,17 @@ namespace AntigravityAutoCompact
         private RectangleF _rcTabUsage;
         private RectangleF _rcThreshCard;
         private RectangleF _rcAutoStartCard;
+        private RectangleF _rcAppAntigravity;
+        private RectangleF _rcAppChatGpt;
         private RectangleF _rcPoolGemini;
         private RectangleF _rcPoolClaude;
+        private RectangleF _rcPoolCodex;
+        private RectangleF _rcScopeAll;
+        private RectangleF _rcScopeLocal;
         private RectangleF _rcSyncQuotaBtn;
         private RectangleF _rcUsageCard5h;
         private RectangleF _rcUsageCard7d;
+        private RectangleF _rcDeviceStrip;
         private RectangleF _rcSort5h;
         private RectangleF _rcSort7d;
         private RectangleF _rcListArea;
@@ -137,8 +147,8 @@ namespace AntigravityAutoCompact
             using (Graphics g = CreateGraphics())
                 _scale = Math.Max(1.0f, g.DpiX / 96.0f);
 
-            int w = (int)(440 * _scale);
-            int h = (int)(592 * _scale);
+            int w = (int)(446 * _scale);
+            int h = (int)(624 * _scale);
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -245,29 +255,49 @@ namespace AntigravityAutoCompact
             _rcThreshCard = new RectangleF(pad, cardY, cardW, cardH);
             _rcAutoStartCard = new RectangleF(pad + cardW + cardGap, cardY, cardW, cardH);
 
-            // Usage tab: pool switcher + sync official quota button
-            float poolY = 104f * s;
-            float poolH = 24f * s;
-            _rcPoolGemini = new RectangleF(pad, poolY, 72f * s, poolH);
-            _rcPoolClaude = new RectangleF(pad + 78f * s, poolY, 96f * s, poolH);
-            float syncW = 128f * s;
-            _rcSyncQuotaBtn = new RectangleF(Width - pad - syncW, poolY, syncW, poolH);
+            // Usage tab Row 1: App switcher (Antigravity | ChatGPT) + Action button
+            float appY = 104f * s;
+            float appH = 25f * s;
+            _rcAppAntigravity = new RectangleF(pad, appY, 96f * s, appH);
+            _rcAppChatGpt = new RectangleF(pad + 102f * s, appY, 82f * s, appH);
+            float syncW = 132f * s;
+            _rcSyncQuotaBtn = new RectangleF(Width - pad - syncW, appY, syncW, appH);
 
-            // Usage tab: 2 official quota summary cards (5h + Weekly)
-            float uCardY = 135f * s;
-            float uCardH = 62f * s;
+            // Usage tab Row 2: Sub-pool pills + Device scope pills
+            float poolY = 134f * s;
+            float poolH = 22f * s;
+            _rcPoolGemini = new RectangleF(pad, poolY, 68f * s, poolH);
+            _rcPoolClaude = new RectangleF(pad + 74f * s, poolY, 92f * s, poolH);
+            _rcPoolCodex = new RectangleF(pad, poolY, 72f * s, poolH);
+
+            float localW = 54f * s;
+            float allW = 76f * s;
+            _rcScopeLocal = new RectangleF(Width - pad - localW, poolY, localW, poolH);
+            _rcScopeAll = new RectangleF(_rcScopeLocal.X - allW - 5f * s, poolY, allW, poolH);
+
+            // Usage tab Row 3: 2 official quota summary cards (5h + Weekly)
+            float uCardY = 162f * s;
+            float uCardH = 60f * s;
             _rcUsageCard5h = new RectangleF(pad, uCardY, cardW, uCardH);
             _rcUsageCard7d = new RectangleF(pad + cardW + cardGap, uCardY, cardW, uCardH);
 
-            // Usage tab: sort pills row
-            float sortY = 204f * s;
+            // Optional Row 4: Multi-device breakdown strip
+            bool hasDevStrip = ShouldShowDeviceStrip();
+            _rcDeviceStrip = hasDevStrip
+                ? new RectangleF(pad, 228f * s, innerW, 26f * s)
+                : RectangleF.Empty;
+
+            // Usage tab Row 5: sort pills row
+            float sortY = (hasDevStrip ? 260f : 228f) * s;
             float sortH = 22f * s;
-            _rcSort5h = new RectangleF(pad, sortY, 68f * s, sortH);
-            _rcSort7d = new RectangleF(pad + 74f * s, sortY, 68f * s, sortH);
+            _rcSort5h = new RectangleF(pad, sortY, 64f * s, sortH);
+            _rcSort7d = new RectangleF(pad + 70f * s, sortY, 64f * s, sortH);
 
             float footerH = 46f * s;
             float listBottom = Height - footerH - 8f * s;
-            float listTop = (_activeTab == 0) ? (180f * s) : (232f * s);
+            float listTop = (_activeTab == 0)
+                ? (180f * s)
+                : ((hasDevStrip ? 288f : 256f) * s);
             _rcListArea = new RectangleF(pad, listTop, innerW, Math.Max(80f * s, listBottom - listTop));
 
             float fBtnY = Height - footerH + 7f * s;
@@ -281,12 +311,27 @@ namespace AntigravityAutoCompact
         private PoolUsageSummary GetActivePoolSummary()
         {
             if (_usageSnap == null) return new PoolUsageSummary();
-            return _usagePool == 1 ? _usageSnap.ClaudeGpt : _usageSnap.Gemini;
+            if (_usageApp == 1) return _usageSnap.Codex ?? new PoolUsageSummary();
+            return _usagePool == 1 ? (_usageSnap.ClaudeGpt ?? new PoolUsageSummary()) : (_usageSnap.Gemini ?? new PoolUsageSummary());
+        }
+
+        private bool HasMultiDeviceScopeControls()
+        {
+            return _usageSnap != null && (_usageSnap.CloudSyncEnabled || _usageSnap.ConnectedDevices > 1);
+        }
+
+        private bool ShouldShowDeviceStrip()
+        {
+            if (_activeTab != 1 || _usageScope != 0) return false;
+            var pool = GetActivePoolSummary();
+            return pool.Devices != null && pool.Devices.Count >= 2;
         }
 
         private void ReloadData()
         {
             _cfg = AppConfig.Load();
+            if (_activeTab == 1)
+                _usageSnap = (_cb.GetUsageSummary != null ? _cb.GetUsageSummary() : null) ?? new UsageSummarySnapshot();
             ComputeStaticLayout();
 
             if (_activeTab == 0)
@@ -371,13 +416,13 @@ namespace AntigravityAutoCompact
 
         private void ReloadUsageList()
         {
-            _usageSnap = (_cb.GetUsageSummary != null ? _cb.GetUsageSummary() : null) ?? new UsageSummarySnapshot();
             var pool = GetActivePoolSummary();
             _usageRows.Clear();
             if (pool.Threads != null)
             {
                 foreach (var it in pool.Threads)
                 {
+                    if (_usageScope == 1 && it.IsRemote) continue;
                     if (_usageSort == 0 && it.Turns5h <= 0) continue;
                     if (_usageSort == 1 && it.Turns7d <= 0) continue;
                     _usageRows.Add(it);
@@ -397,6 +442,20 @@ namespace AntigravityAutoCompact
             _maxScroll = Math.Max(0, (int)Math.Ceiling(totalH - _rcListArea.Height));
             if (_scrollOffset > _maxScroll) _scrollOffset = _maxScroll;
             if (_scrollOffset < 0) _scrollOffset = 0;
+        }
+
+        private void TriggerCloudUsageRefresh(bool force)
+        {
+            if (_cb.RefreshCloudUsage == null) return;
+            _cloudRefreshing = true;
+            Invalidate();
+            _cb.RefreshCloudUsage(force, () =>
+            {
+                _cloudRefreshing = false;
+                if (IsDisposed) return;
+                ReloadData();
+                Invalidate();
+            });
         }
 
         private void TriggerSyncOfficialQuota()
@@ -538,8 +597,11 @@ namespace AntigravityAutoCompact
                 }
                 else if (!hand && _activeTab == 1)
                 {
-                    hand = _rcPoolGemini.Contains(_mousePos) ||
-                           _rcPoolClaude.Contains(_mousePos) ||
+                    hand = _rcAppAntigravity.Contains(_mousePos) ||
+                           _rcAppChatGpt.Contains(_mousePos) ||
+                           (_usageApp == 0 && (_rcPoolGemini.Contains(_mousePos) || _rcPoolClaude.Contains(_mousePos))) ||
+                           (_usageApp == 1 && _rcPoolCodex.Contains(_mousePos)) ||
+                           (HasMultiDeviceScopeControls() && (_rcScopeAll.Contains(_mousePos) || _rcScopeLocal.Contains(_mousePos))) ||
                            _rcSyncQuotaBtn.Contains(_mousePos) ||
                            _rcUsageCard5h.Contains(_mousePos) ||
                            _rcUsageCard7d.Contains(_mousePos) ||
@@ -618,6 +680,7 @@ namespace AntigravityAutoCompact
                 _activeTab = 1;
                 _scrollOffset = 0;
                 if (_cb.RequestRefresh != null) _cb.RequestRefresh();
+                TriggerCloudUsageRefresh(false);
                 ReloadData();
                 Invalidate();
                 return;
@@ -664,22 +727,65 @@ namespace AntigravityAutoCompact
             }
             else
             {
-                if (_rcSyncQuotaBtn.Contains(pt)) { TriggerSyncOfficialQuota(); return; }
-                if (_rcPoolGemini.Contains(pt) && _usagePool != 0)
+                if (_rcSyncQuotaBtn.Contains(pt))
                 {
-                    _usagePool = 0;
+                    if (_usageApp == 0) TriggerSyncOfficialQuota();
+                    else TriggerCloudUsageRefresh(true);
+                    return;
+                }
+                if (_rcAppAntigravity.Contains(pt) && _usageApp != 0)
+                {
+                    _usageApp = 0;
                     _scrollOffset = 0;
                     ReloadData();
                     Invalidate();
                     return;
                 }
-                if (_rcPoolClaude.Contains(pt) && _usagePool != 1)
+                if (_rcAppChatGpt.Contains(pt) && _usageApp != 1)
                 {
-                    _usagePool = 1;
+                    _usageApp = 1;
                     _scrollOffset = 0;
                     ReloadData();
                     Invalidate();
                     return;
+                }
+                if (_usageApp == 0)
+                {
+                    if (_rcPoolGemini.Contains(pt) && _usagePool != 0)
+                    {
+                        _usagePool = 0;
+                        _scrollOffset = 0;
+                        ReloadData();
+                        Invalidate();
+                        return;
+                    }
+                    if (_rcPoolClaude.Contains(pt) && _usagePool != 1)
+                    {
+                        _usagePool = 1;
+                        _scrollOffset = 0;
+                        ReloadData();
+                        Invalidate();
+                        return;
+                    }
+                }
+                if (HasMultiDeviceScopeControls())
+                {
+                    if (_rcScopeAll.Contains(pt) && _usageScope != 0)
+                    {
+                        _usageScope = 0;
+                        _scrollOffset = 0;
+                        ReloadData();
+                        Invalidate();
+                        return;
+                    }
+                    if (_rcScopeLocal.Contains(pt) && _usageScope != 1)
+                    {
+                        _usageScope = 1;
+                        _scrollOffset = 0;
+                        ReloadData();
+                        Invalidate();
+                        return;
+                    }
                 }
                 if (_rcUsageCard5h.Contains(pt) || _rcSort5h.Contains(pt))
                 {
@@ -752,7 +858,7 @@ namespace AntigravityAutoCompact
             return Color.FromArgb(166, 227, 161);
         }
 
-        private void DrawQuotaCard(Graphics g, RectangleF rc, string title, UsageWindowTotals win, Color fallbackAccent, bool selected)
+        private void DrawQuotaCard(Graphics g, RectangleF rc, string title, UsageWindowTotals win, Color fallbackAccent, bool selected, bool otherWinHasOfficial)
         {
             float s = _scale;
             bool hov = rc.Contains(_mousePos);
@@ -777,7 +883,8 @@ namespace AntigravityAutoCompact
             float px = 10f * s;
             string topRight = validOff
                 ? string.Format(CultureInfo.InvariantCulture, "{0} {1:F0}%", T("剩余", "剩餘", "Left"), win.OfficialRemainingPct)
-                : (win.OfficialExpired ? T("已过期", "已過期", "Expired") : T("未同步", "未同步", "Unsynced"));
+                : (win.OfficialExpired ? T("已过期", "已過期", "Expired")
+                    : (otherWinHasOfficial ? T("无限额项", "無限額項", "No cap") : T("未同步", "未同步", "Unsynced")));
 
             string mainLine;
             string subLine;
@@ -1207,22 +1314,39 @@ namespace AntigravityAutoCompact
         private void PaintUsageTab(Graphics g, float s, float pad, Color blueAccent, Color mauveAccent)
         {
             var pool = GetActivePoolSummary();
+            Color tealAccent = Color.FromArgb(148, 226, 213);
+            Color appAccent = _usageApp == 1 ? tealAccent : blueAccent;
 
-            // 1. Pool switcher + One-click official quota sync button
-            DrawSmallPill(g, _rcPoolGemini, "Gemini", _usagePool == 0, blueAccent);
-            DrawSmallPill(g, _rcPoolClaude, "Claude / GPT", _usagePool == 1, mauveAccent);
+            // 1. Level-1 App switcher (Antigravity | ChatGPT) + Right Action Button
+            DrawSmallPill(g, _rcAppAntigravity, "Antigravity", _usageApp == 0, blueAccent);
+            DrawSmallPill(g, _rcAppChatGpt, "ChatGPT", _usageApp == 1, tealAccent);
 
-            bool syncing = _cb.IsSyncingQuota != null && _cb.IsSyncingQuota();
-            bool hasSync = _usageSnap != null && _usageSnap.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1);
             bool hovSync = _rcSyncQuotaBtn.Contains(_mousePos);
-            Color syncCol = syncing ? Color.FromArgb(249, 226, 175)
-                          : hasSync ? Color.FromArgb(166, 227, 161)
-                          : Color.FromArgb(249, 226, 175);
-            string syncTxt = syncing
-                ? T("🔄 同步中...", "🔄 同步中...", "🔄 Syncing...")
-                : (hasSync
-                    ? T("🔄 同步官方额度", "🔄 同步官方額度", "🔄 Sync Quota")
-                    : T("⚡ 读取官方额度", "⚡ 讀取官方額度", "⚡ Read Quota"));
+            Color syncCol;
+            string syncTxt;
+            if (_usageApp == 0)
+            {
+                bool syncing = _cb.IsSyncingQuota != null && _cb.IsSyncingQuota();
+                bool hasSync = _usageSnap != null && _usageSnap.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1);
+                syncCol = syncing ? Color.FromArgb(249, 226, 175)
+                        : hasSync ? Color.FromArgb(166, 227, 161)
+                        : Color.FromArgb(249, 226, 175);
+                syncTxt = syncing
+                    ? T("🔄 同步中...", "🔄 同步中...", "🔄 Syncing...")
+                    : (hasSync
+                        ? T("🔄 同步官方额度", "🔄 同步官方額度", "🔄 Sync Quota")
+                        : T("⚡ 读取官方额度", "⚡ 讀取官方額度", "⚡ Read Quota"));
+            }
+            else
+            {
+                bool hasCloud = _usageSnap != null && _usageSnap.CloudSyncEnabled;
+                syncCol = _cloudRefreshing ? Color.FromArgb(249, 226, 175) : tealAccent;
+                syncTxt = _cloudRefreshing
+                    ? T("🔄 刷新中...", "🔄 重新整理中...", "🔄 Refreshing...")
+                    : (hasCloud
+                        ? T("🔄 刷新日志/云端", "🔄 刷新日誌/雲端", "🔄 Refresh Sync")
+                        : T("🔄 刷新本地日志", "🔄 刷新本地日誌", "🔄 Refresh Logs"));
+            }
 
             using (var sp = RoundedRect(_rcSyncQuotaBtn, 6f * s))
             using (var sb = new SolidBrush(Color.FromArgb(hovSync ? 56 : 28, syncCol)))
@@ -1236,29 +1360,124 @@ namespace AntigravityAutoCompact
                 g.DrawString(syncTxt, sfFont, st, _rcSyncQuotaBtn, sf);
             }
 
-            // 2. Two official quota cards (5h + Weekly)
-            DrawQuotaCard(g, _rcUsageCard5h, T("5h 限额", "5h 限額", "5h Limit"), pool.Win5h, blueAccent, _usageSort == 0);
-            DrawQuotaCard(g, _rcUsageCard7d, T("每周限额", "每週限額", "Weekly Limit"), pool.Win7d, mauveAccent, _usageSort == 1);
+            // 2. Level-2 Sub-pool switcher + Multi-device scope toggle
+            if (_usageApp == 0)
+            {
+                DrawSmallPill(g, _rcPoolGemini, "Gemini", _usagePool == 0, blueAccent);
+                DrawSmallPill(g, _rcPoolClaude, "Claude / GPT", _usagePool == 1, mauveAccent);
+            }
+            else
+            {
+                DrawSmallPill(g, _rcPoolCodex, "Codex", true, tealAccent);
+            }
 
-            // 3. Sort pills + right-side status (plan/sync time or error)
-            DrawSmallPill(g, _rcSort5h, T("按 5h", "按 5h", "By 5h"), _usageSort == 0, blueAccent);
+            if (HasMultiDeviceScopeControls())
+            {
+                int devCnt = Math.Max(1, _usageSnap != null ? _usageSnap.ConnectedDevices : 1);
+                string allLbl = T("全部(" + devCnt + "机)", "全部(" + devCnt + "機)", "All (" + devCnt + ")");
+                string locLbl = T("仅本机", "僅本機", "Local");
+                DrawSmallPill(g, _rcScopeAll, allLbl, _usageScope == 0, appAccent);
+                DrawSmallPill(g, _rcScopeLocal, locLbl, _usageScope == 1, appAccent);
+            }
+
+            // 3. Two official quota cards (5h + Weekly)
+            UsageWindowTotals card5h = (_usageScope == 1 && pool.LocalWin5h != null) ? pool.LocalWin5h : pool.Win5h;
+            UsageWindowTotals card7d = (_usageScope == 1 && pool.LocalWin7d != null) ? pool.LocalWin7d : pool.Win7d;
+            bool otherHasOffFor5h = card7d.HasOfficialQuota && !card7d.OfficialExpired;
+            bool otherHasOffFor7d = card5h.HasOfficialQuota && !card5h.OfficialExpired;
+            DrawQuotaCard(g, _rcUsageCard5h, T("5h 限额", "5h 限額", "5h Limit"), card5h, _usageApp == 1 ? tealAccent : blueAccent, _usageSort == 0, otherHasOffFor5h);
+            DrawQuotaCard(g, _rcUsageCard7d, T("每周限额", "每週限額", "Weekly Limit"), card7d, mauveAccent, _usageSort == 1, otherHasOffFor7d);
+
+            // 4. Optional Multi-device breakdown strip (when All Devices selected & >=2 devices active in this pool)
+            if (!_rcDeviceStrip.IsEmpty && pool.Devices != null && pool.Devices.Count >= 2)
+            {
+                using (var dp = RoundedRect(_rcDeviceStrip, 7f * s))
+                using (var db = new SolidBrush(Color.FromArgb(27, 29, 43)))
+                using (var dpen = new Pen(Color.FromArgb(48, 52, 72), 1f))
+                {
+                    g.FillPath(db, dp);
+                    g.DrawPath(dpen, dp);
+                }
+
+                Color[] devColors = new[]
+                {
+                    Color.FromArgb(137, 180, 250),
+                    Color.FromArgb(148, 226, 213),
+                    Color.FromArgb(249, 226, 175),
+                    Color.FromArgb(203, 166, 247)
+                };
+                int showCnt = Math.Min(3, pool.Devices.Count);
+                float segW = (_rcDeviceStrip.Width - 12f * s) / showCnt;
+                using (var fDev = new Font(_fontName, 7.2f, FontStyle.Bold))
+                using (var sfDev = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                {
+                    for (int di = 0; di < showCnt; di++)
+                    {
+                        var ds = pool.Devices[di];
+                        Color dc = devColors[di % devColors.Length];
+                        float sx = _rcDeviceStrip.X + 6f * s + di * segW;
+                        using (var dotB = new SolidBrush(dc))
+                            g.FillEllipse(dotB, sx + 2f * s, _rcDeviceStrip.Y + (_rcDeviceStrip.Height - 6f * s) / 2f, 6f * s, 6f * s);
+
+                        double est = _usageSort == 0 ? ds.EstQuota5hPct : ds.EstQuota7dPct;
+                        double shr = _usageSort == 0 ? ds.Share5hPct : ds.Share7dPct;
+                        string pctStr = est >= 0
+                            ? string.Format(CultureInfo.InvariantCulture, "≈{0:F1}%", est)
+                            : string.Format(CultureInfo.InvariantCulture, "{0:F0}%", shr);
+                        string dName = ds.IsLocal ? T("本机", "本機", "Local") : ds.DeviceName;
+                        using (var tb = new SolidBrush(ds.IsLocal ? Color.FromArgb(224, 230, 248) : Color.FromArgb(175, 182, 208)))
+                            g.DrawString(dName + " " + pctStr, fDev, tb, new RectangleF(sx + 11f * s, _rcDeviceStrip.Y, segW - 13f * s, _rcDeviceStrip.Height), sfDev);
+                    }
+                }
+            }
+
+            // 5. Sort pills + right-side status (plan/sync time or Codex auth hint)
+            DrawSmallPill(g, _rcSort5h, T("按 5h", "按 5h", "By 5h"), _usageSort == 0, _usageApp == 1 ? tealAccent : blueAccent);
             DrawSmallPill(g, _rcSort7d, T("按周额", "按週額", "By Week"), _usageSort == 1, mauveAccent);
 
             string rightInfo;
             Color rightCol = Color.FromArgb(135, 141, 166);
-            if (!string.IsNullOrEmpty(_syncErrorHint))
+            if (_usageApp == 0)
             {
-                rightInfo = _syncErrorHint;
-                rightCol = Color.FromArgb(243, 139, 168);
-            }
-            else if (hasSync)
-            {
-                string planPart = !string.IsNullOrEmpty(_usageSnap.PlanName) ? (_usageSnap.PlanName + " · ") : "";
-                rightInfo = planPart + _usageSnap.OfficialFetchedAtUtc.ToLocalTime().ToString("HH:mm") + T(" 同步", " 同步", " synced");
+                bool hasSync = pool.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1);
+                if (!string.IsNullOrEmpty(_syncErrorHint))
+                {
+                    rightInfo = _syncErrorHint;
+                    rightCol = Color.FromArgb(243, 139, 168);
+                }
+                else if (hasSync)
+                {
+                    string planPart = !string.IsNullOrEmpty(pool.OfficialPlanName) ? (pool.OfficialPlanName + " · ") : "";
+                    rightInfo = planPart + pool.OfficialFetchedAtUtc.ToLocalTime().ToString("HH:mm") + T(" 同步", " 同步", " synced");
+                }
+                else
+                {
+                    rightInfo = T("点右上角直接读取 Antigravity 额度", "點右上角直接讀取 Antigravity 額度", "Click Read Quota to sync from Antigravity");
+                }
             }
             else
             {
-                rightInfo = T("点右上角直接读取 Antigravity 额度", "點右上角直接讀取 Antigravity 額度", "Click Read Quota to sync from Antigravity");
+                bool validCodexOff = (pool.Win5h.HasOfficialQuota && !pool.Win5h.OfficialExpired) ||
+                                     (pool.Win7d.HasOfficialQuota && !pool.Win7d.OfficialExpired);
+                if (validCodexOff && pool.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1))
+                {
+                    string planPart = !string.IsNullOrEmpty(pool.OfficialPlanName) ? (pool.OfficialPlanName + " · ") : "ChatGPT · ";
+                    rightInfo = planPart + pool.OfficialFetchedAtUtc.ToLocalTime().ToString("HH:mm") + T(" 自动读取", " 自動讀取", " auto");
+                }
+                else if (_usageSnap != null && string.Equals(_usageSnap.CodexAuthMode, "apikey", StringComparison.OrdinalIgnoreCase))
+                {
+                    rightInfo = T("本机 API Key 已排除 · 登录 ChatGPT 或多机同步", "本機 API Key 已排除 · 登入 ChatGPT 或多機同步", "Local API Key excluded · use ChatGPT OAuth or sync");
+                    rightCol = Color.FromArgb(249, 226, 175);
+                }
+                else if (pool.OfficialFetchedAtUtc > DateTime.MinValue.AddDays(1))
+                {
+                    string planPart = !string.IsNullOrEmpty(pool.OfficialPlanName) ? (pool.OfficialPlanName + " · ") : "ChatGPT · ";
+                    rightInfo = planPart + pool.OfficialFetchedAtUtc.ToLocalTime().ToString("MM-dd HH:mm") + T(" (已过期)", " (已過期)", " (expired)");
+                }
+                else
+                {
+                    rightInfo = T("自动解析 Codex Desktop 订阅日志（零弹窗）", "自動解析 Codex Desktop 訂閱日誌（零彈窗）", "Auto-reads Codex Desktop subscription logs");
+                }
             }
 
             float infoX = _rcSort7d.Right + 8f * s;
@@ -1268,7 +1487,7 @@ namespace AntigravityAutoCompact
             using (var sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(rightInfo, fInfo, bInfo, new RectangleF(infoX, _rcSort5h.Y, Math.Max(40f * s, infoW), _rcSort5h.Height), sfR);
 
-            // 4. Scrollable per-conversation breakdown
+            // 6. Scrollable per-conversation breakdown
             using (var listBg = RoundedRect(_rcListArea, 10f * s))
             using (var lb = new SolidBrush(Color.FromArgb(24, 25, 38)))
             using (var lpen = new Pen(Color.FromArgb(46, 48, 66), 1f))
@@ -1282,13 +1501,26 @@ namespace AntigravityAutoCompact
 
             if (_usageRows.Count == 0)
             {
-                using (var fEmpty = new Font(_fontName, 8.6f))
+                string emptyMsg;
+                if (_usageApp == 1 && _usageSnap != null && string.Equals(_usageSnap.CodexAuthMode, "apikey", StringComparison.OrdinalIgnoreCase) && (_usageSnap.ConnectedDevices <= 1 || _usageScope == 1))
+                {
+                    emptyMsg = T(
+                        "本机 Codex 当前为 API Key 模式（已自动排除）\n切换 ChatGPT 账号登录或在其他设备开启云同步后显示",
+                        "本機 Codex 目前為 API Key 模式（已自動排除）\n切換 ChatGPT 帳號登入或在其他裝置開啟雲同步後顯示",
+                        "Local Codex uses API Key (excluded from ChatGPT quota).\nSign in with ChatGPT OAuth or sync another Windows PC.");
+                }
+                else
+                {
+                    emptyMsg = T("当前模型池在本周期暂无消耗记录", "目前模型池在本週期暫無消耗紀錄", "No usage for this pool in current cycle");
+                }
+                using (var fEmpty = new Font(_fontName, 8.3f))
                 using (var bEmpty = new SolidBrush(Color.FromArgb(127, 132, 156)))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString(T("当前模型池在本周期暂无消耗记录", "目前模型池在本週期暫無消耗紀錄", "No usage for this model pool in current cycle"), fEmpty, bEmpty, _rcListArea, sf);
+                    g.DrawString(emptyMsg, fEmpty, bEmpty, new RectangleF(_rcListArea.X + 12f * s, _rcListArea.Y, _rcListArea.Width - 24f * s, _rcListArea.Height), sf);
             }
             else
             {
+                bool showDeviceTag = (_usageScope == 0 && pool.Devices != null && pool.Devices.Count >= 2);
                 float rowH = 56f * s;
                 for (int i = 0; i < _usageRows.Count; i++)
                 {
@@ -1310,7 +1542,7 @@ namespace AntigravityAutoCompact
                     long activeOut = _usageSort == 0 ? it.Out5h : it.Out7d;
                     long activeCache = _usageSort == 0 ? it.Cache5h : it.Cache7d;
 
-                    Color accent = _usageSort == 0 ? blueAccent : mauveAccent;
+                    Color accent = _usageSort == 0 ? (_usageApp == 1 ? tealAccent : blueAccent) : mauveAccent;
 
                     float leftX = rowRc.X + 8f * s;
                     float rightBadgeW = 94f * s;
@@ -1340,8 +1572,15 @@ namespace AntigravityAutoCompact
                         dispTitle = T("[历史] ", "[歷史] ", "[Hist] ") + it.Title;
                     }
 
+                    if (showDeviceTag)
+                    {
+                        string dTag = it.IsRemote ? it.DeviceName : T("本机", "本機", "Local");
+                        if (!string.IsNullOrEmpty(dTag))
+                            dispTitle = "[" + dTag + "] " + dispTitle;
+                    }
+
                     using (var fT = new Font(_fontName, 8.4f, FontStyle.Bold))
-                    using (var bT = new SolidBrush(isKnownMain ? Color.FromArgb(224, 230, 248) : Color.FromArgb(166, 173, 200)))
+                    using (var bT = new SolidBrush(it.IsRemote ? Color.FromArgb(196, 206, 232) : (isKnownMain ? Color.FromArgb(224, 230, 248) : Color.FromArgb(166, 173, 200))))
                     using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                         g.DrawString(dispTitle, fT, bT, new RectangleF(leftX, rowRc.Y + 4f * s, titleW, 17f * s), sf);
 

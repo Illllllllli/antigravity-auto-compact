@@ -48,6 +48,10 @@ namespace AntigravityAutoCompact
         private readonly Dictionary<string, DateTime> _cooldownUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly object _snapLock = new object();
         private readonly TokenStatsStore _statsStore = new TokenStatsStore();
+        private readonly CodexStatsStore _codexStore = new CodexStatsStore();
+        private readonly MultiDeviceUsageSync _multiSync = new MultiDeviceUsageSync();
+        private UsageSummarySnapshot _localUsage = new UsageSummarySnapshot { ComputedAtLocal = DateTime.Now };
+        private UsageSummarySnapshot _mergedUsage = new UsageSummarySnapshot { ComputedAtLocal = DateTime.Now };
         private List<ThreadSnapshot> _recentThreads = new List<ThreadSnapshot>();
         private Dictionary<string, SidebarInfo> _cachedSidebar = new Dictionary<string, SidebarInfo>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastTitleFetchUtc = DateTime.MinValue;
@@ -111,7 +115,7 @@ namespace AntigravityAutoCompact
                         _recentThreads = snapshots;
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
-                    _statsStore.Refresh(BrainDir, _cachedSidebar);
+                    RefreshAllUsage(cfg, false);
                     NotifyStatus();
                 }
                 catch { }
@@ -130,7 +134,111 @@ namespace AntigravityAutoCompact
 
         public UsageSummarySnapshot GetUsageSummary()
         {
-            return _statsStore.GetLatest();
+            lock (_snapLock)
+                return _mergedUsage;
+        }
+
+        private UsageSummarySnapshot BuildLocalUsage(AppConfig cfg)
+        {
+            var agSnap = _statsStore.Refresh(BrainDir, _cachedSidebar);
+            DateTime codexOffAt;
+            string codexPlan, codexAuth, codexHome;
+            _codexStore.Refresh(cfg.GetEffectiveCodexHome());
+            var codexPool = _codexStore.GetLatest(out codexOffAt, out codexPlan, out codexAuth, out codexHome);
+            agSnap.Codex = codexPool;
+            agSnap.CodexOfficialFetchedAtUtc = codexOffAt;
+            agSnap.CodexPlanName = codexPlan;
+            agSnap.CodexAuthMode = codexAuth;
+            agSnap.CodexHome = codexHome;
+            return agSnap;
+        }
+
+        private void RebuildMergedFromLocal(AppConfig cfg)
+        {
+            UsageSummarySnapshot local;
+            lock (_snapLock)
+                local = _localUsage;
+            var merged = _multiSync.MergeSnapshot(cfg, local);
+            lock (_snapLock)
+                _mergedUsage = merged;
+        }
+
+        private void RefreshAllUsage(AppConfig cfg, bool forceCloudPush)
+        {
+            var local = BuildLocalUsage(cfg);
+            var merged = _multiSync.MergeSnapshot(cfg, local);
+            lock (_snapLock)
+            {
+                _localUsage = local;
+                _mergedUsage = merged;
+            }
+            _multiSync.SyncIfNeededAsync(cfg, local, forceCloudPush, () =>
+            {
+                try { RebuildMergedFromLocal(AppConfig.Load()); } catch { }
+            });
+        }
+
+        public void RefreshCloudUsageAsync(bool force, Action onDone)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    AppConfig cfg = AppConfig.Load();
+                    var local = BuildLocalUsage(cfg);
+                    var merged = _multiSync.MergeSnapshot(cfg, local);
+                    lock (_snapLock)
+                    {
+                        _localUsage = local;
+                        _mergedUsage = merged;
+                    }
+                    if (force)
+                    {
+                        _multiSync.SyncIfNeededAsync(cfg, local, true, () =>
+                        {
+                            try { RebuildMergedFromLocal(AppConfig.Load()); } catch { }
+                            if (onDone != null)
+                            {
+                                try
+                                {
+                                    if (_uiHost != null && !_uiHost.IsDisposed && _uiHost.IsHandleCreated)
+                                        _uiHost.BeginInvoke(onDone);
+                                }
+                                catch { }
+                            }
+                        });
+                    }
+                    else
+                    {
+                        _multiSync.FetchRemoteAsync(cfg, false, () =>
+                        {
+                            try { RebuildMergedFromLocal(AppConfig.Load()); } catch { }
+                            if (onDone != null)
+                            {
+                                try
+                                {
+                                    if (_uiHost != null && !_uiHost.IsDisposed && _uiHost.IsHandleCreated)
+                                        _uiHost.BeginInvoke(onDone);
+                                }
+                                catch { }
+                            }
+                        });
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (onDone != null)
+                    {
+                        try
+                        {
+                            if (_uiHost != null && !_uiHost.IsDisposed && _uiHost.IsHandleCreated)
+                                _uiHost.BeginInvoke(onDone);
+                        }
+                        catch { }
+                    }
+                }
+            });
         }
 
         public bool IsSyncingQuota
@@ -150,7 +258,7 @@ namespace AntigravityAutoCompact
                     if (res != null && res.HasAnyData)
                     {
                         _statsStore.SetOfficialQuota(res, BrainDir, _cachedSidebar);
-                        _statsStore.Refresh(BrainDir, _cachedSidebar);
+                        RefreshAllUsage(AppConfig.Load(), true);
                         Logger.Log(string.Format(
                             "Official quota synced: plan='{0}' | Gemini 5h={1:F0}%rem 7d={2:F0}%rem | Claude/GPT 5h={3:F0}%rem 7d={4:F0}%rem",
                             res.PlanName ?? "",
@@ -376,10 +484,11 @@ namespace AntigravityAutoCompact
                 });
             }
 
-            var usageSnap = _statsStore.GetLatest();
+            var usageSnap = GetUsageSummary();
             var usageDict = new Dictionary<string, object>
             {
                 { "plan", usageSnap.PlanName ?? "" },
+                { "devices", usageSnap.ConnectedDevices },
                 { "gemini_5h_in", usageSnap.Gemini.Win5h.InputTokens },
                 { "gemini_5h_out", usageSnap.Gemini.Win5h.OutputTokens },
                 { "gemini_5h_rem_pct", usageSnap.Gemini.Win5h.HasOfficialQuota ? (object)Math.Round(usageSnap.Gemini.Win5h.OfficialRemainingPct, 1) : null },
@@ -387,12 +496,15 @@ namespace AntigravityAutoCompact
                 { "gemini_7d_out", usageSnap.Gemini.Win7d.OutputTokens },
                 { "gemini_7d_rem_pct", usageSnap.Gemini.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.Gemini.Win7d.OfficialRemainingPct, 1) : null },
                 { "claude_5h_rem_pct", usageSnap.ClaudeGpt.Win5h.HasOfficialQuota ? (object)Math.Round(usageSnap.ClaudeGpt.Win5h.OfficialRemainingPct, 1) : null },
-                { "claude_7d_rem_pct", usageSnap.ClaudeGpt.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.ClaudeGpt.Win7d.OfficialRemainingPct, 1) : null }
+                { "claude_7d_rem_pct", usageSnap.ClaudeGpt.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.ClaudeGpt.Win7d.OfficialRemainingPct, 1) : null },
+                { "codex_5h_rem_pct", usageSnap.Codex.Win5h.HasOfficialQuota ? (object)Math.Round(usageSnap.Codex.Win5h.OfficialRemainingPct, 1) : null },
+                { "codex_7d_rem_pct", usageSnap.Codex.Win7d.HasOfficialQuota ? (object)Math.Round(usageSnap.Codex.Win7d.OfficialRemainingPct, 1) : null }
             };
 
             var payload = new Dictionary<string, object>
             {
                 { "version", AppConfig.AppVersion },
+                { "device_name", cfg.GetEffectiveDeviceName() },
                 { "updated_at", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") },
                 { "paused", paused },
                 { "max_ctx_k", maxCtxK },
@@ -537,7 +649,7 @@ namespace AntigravityAutoCompact
 
                     MaxCtxK = (hasSidebar ? maxCtxSidebar : maxCtxAll) / 1000;
                     LastScan = DateTime.Now.ToString("HH:mm:ss");
-                    _statsStore.Refresh(BrainDir, _cachedSidebar);
+                    RefreshAllUsage(cfg, firstSync);
                     NotifyStatus();
                     PushSyncSnapshotAsync(cfg, snapshots, firstSync);
                     firstSync = false;
