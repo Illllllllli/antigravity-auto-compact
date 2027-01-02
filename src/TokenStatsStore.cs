@@ -83,6 +83,11 @@ namespace AntigravityAutoCompact
         public string Title;
         public string Project;
         public bool InSidebar;
+        public bool IsSubagent;
+        public string ParentCid;
+        public string ParentTitle;
+        public string ParentProject;
+        public string SubagentRole;
         public string PrimaryModel;
 
         public long In5h;
@@ -136,10 +141,22 @@ namespace AntigravityAutoCompact
             public long Offset;
             public long LastWriteTicks;
             public string LastModel = "";
+            public bool MetaProbed;
+            public bool IsSubagent;
+            public string ParentCid = "";
+            public string SubagentRole = "";
+            public string LastTitle = "";
+            public string LastProject = "";
             public Dictionary<long, BucketAcc> GemQ15 = new Dictionary<long, BucketAcc>();
             public Dictionary<long, BucketAcc> GemH1 = new Dictionary<long, BucketAcc>();
             public Dictionary<long, BucketAcc> ClQ15 = new Dictionary<long, BucketAcc>();
             public Dictionary<long, BucketAcc> ClH1 = new Dictionary<long, BucketAcc>();
+        }
+
+        private sealed class SubagentLinkInfo
+        {
+            public string ParentCid;
+            public string Role;
         }
 
         private const int CacheVersion = 2;
@@ -151,6 +168,8 @@ namespace AntigravityAutoCompact
         private static readonly Regex RxIn = new Regex("\"input_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxCache = new Regex("\"cache_read_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
         private static readonly Regex RxOut = new Regex("\"output_tokens\"\\s*:\\s*(\\d+)", RegexOptions.Compiled);
+        private static readonly Regex RxSenderCid = new Regex(@"sender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", RegexOptions.Compiled);
+        private static readonly Regex RxGuid = new Regex(@"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", RegexOptions.Compiled);
 
         private readonly object _lock = new object();
         private readonly Dictionary<string, FileCacheEntry> _files = new Dictionary<string, FileCacheEntry>(StringComparer.OrdinalIgnoreCase);
@@ -267,6 +286,7 @@ namespace AntigravityAutoCompact
 
                 bool dirty = false;
                 var activeCids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var subLinks = new Dictionary<string, SubagentLinkInfo>(StringComparer.OrdinalIgnoreCase);
 
                 if (Directory.Exists(brainDir))
                 {
@@ -296,6 +316,29 @@ namespace AntigravityAutoCompact
                             _files[cid] = entry;
                         }
 
+                        // Remember latest known sidebar title/project so collapsed/scrolled folders keep real names
+                        SidebarInfo sbNow;
+                        if (sidebarMap != null && sidebarMap.TryGetValue(cid, out sbNow) && sbNow != null && !string.IsNullOrEmpty(sbNow.Title))
+                        {
+                            if (!string.Equals(entry.LastTitle, sbNow.Title, StringComparison.Ordinal) ||
+                                !string.Equals(entry.LastProject, sbNow.Project ?? "", StringComparison.Ordinal))
+                            {
+                                entry.LastTitle = sbNow.Title;
+                                entry.LastProject = sbNow.Project ?? "";
+                                dirty = true;
+                            }
+                        }
+
+                        // Collect parent -> subagent descriptor links from .system_generated\subagents\*.json
+                        ScanSubagentDescriptors(dir, cid, subLinks);
+
+                        if (!entry.MetaProbed)
+                        {
+                            ProbeTranscriptHeader(fp, entry);
+                            entry.MetaProbed = true;
+                            dirty = true;
+                        }
+
                         long curLen = fi.Length;
                         long curTicks = fi.LastWriteTimeUtc.Ticks;
 
@@ -314,6 +357,30 @@ namespace AntigravityAutoCompact
                         if (ScanIncremental(fp, entry, minKeepQ15, minKeepH1))
                         {
                             entry.LastWriteTicks = curTicks;
+                            dirty = true;
+                        }
+                    }
+
+                    // Apply parent/role metadata from parent subagent descriptors
+                    foreach (var kv in subLinks)
+                    {
+                        FileCacheEntry child;
+                        if (!_files.TryGetValue(kv.Key, out child)) continue;
+                        if (!child.IsSubagent)
+                        {
+                            child.IsSubagent = true;
+                            dirty = true;
+                        }
+                        if (!string.IsNullOrEmpty(kv.Value.ParentCid) &&
+                            !string.Equals(child.ParentCid, kv.Value.ParentCid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            child.ParentCid = kv.Value.ParentCid;
+                            dirty = true;
+                        }
+                        if (!string.IsNullOrEmpty(kv.Value.Role) &&
+                            !string.Equals(child.SubagentRole, kv.Value.Role, StringComparison.Ordinal))
+                        {
+                            child.SubagentRole = kv.Value.Role;
                             dirty = true;
                         }
                     }
@@ -345,6 +412,121 @@ namespace AntigravityAutoCompact
                 _latest = BuildSnapshotLocked(nowUtc, sidebarMap);
                 return _latest;
             }
+        }
+
+        private static void ScanSubagentDescriptors(string parentDir, string parentCid, Dictionary<string, SubagentLinkInfo> dest)
+        {
+            string subDir = Path.Combine(parentDir, ".system_generated", "subagents");
+            if (!Directory.Exists(subDir)) return;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                foreach (string file in Directory.GetFiles(subDir, "*.json"))
+                {
+                    string childCid = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+                    if (!RxGuid.IsMatch(childCid)) continue;
+                    string role = "";
+                    try
+                    {
+                        string json = File.ReadAllText(file, Encoding.UTF8);
+                        var obj = ser.Deserialize<Dictionary<string, object>>(json);
+                        if (obj != null)
+                        {
+                            object descObj;
+                            if (obj.TryGetValue("subagentDescriptor", out descObj))
+                            {
+                                var desc = descObj as Dictionary<string, object>;
+                                if (desc != null)
+                                    role = GetStr(desc, "role").Trim();
+                            }
+                        }
+                    }
+                    catch { }
+
+                    SubagentLinkInfo existing;
+                    if (!dest.TryGetValue(childCid, out existing) ||
+                        (string.IsNullOrEmpty(existing.Role) && !string.IsNullOrEmpty(role)))
+                    {
+                        dest[childCid] = new SubagentLinkInfo
+                        {
+                            ParentCid = parentCid,
+                            Role = role
+                        };
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void ProbeTranscriptHeader(string fp, FileCacheEntry entry)
+        {
+            try
+            {
+                using (var fs = new FileStream(fp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8, false, 4096))
+                {
+                    string firstLine = sr.ReadLine();
+                    if (string.IsNullOrEmpty(firstLine)) return;
+                    if (firstLine.IndexOf("\"type\":\"SYSTEM_MESSAGE\"", StringComparison.Ordinal) >= 0)
+                    {
+                        Match m = RxSenderCid.Match(firstLine);
+                        if (m.Success)
+                        {
+                            entry.IsSubagent = true;
+                            if (string.IsNullOrEmpty(entry.ParentCid))
+                                entry.ParentCid = m.Groups[1].Value.ToLowerInvariant();
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void ResolveParentInfoLocked(
+            string startParentCid,
+            Dictionary<string, SidebarInfo> sidebarMap,
+            out string parentTitle,
+            out string parentProject)
+        {
+            parentTitle = "";
+            parentProject = "";
+            if (string.IsNullOrEmpty(startParentCid)) return;
+
+            string cur = startParentCid.ToLowerInvariant();
+            string fallbackShort = cur.Substring(0, Math.Min(8, cur.Length));
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                if (!visited.Add(cur)) break;
+
+                SidebarInfo sb;
+                if (sidebarMap != null && sidebarMap.TryGetValue(cur, out sb) && sb != null && !string.IsNullOrEmpty(sb.Title))
+                {
+                    parentTitle = sb.Title;
+                    parentProject = sb.Project ?? "";
+                    return;
+                }
+
+                FileCacheEntry pe;
+                if (_files.TryGetValue(cur, out pe) && pe != null)
+                {
+                    if (!string.IsNullOrEmpty(pe.LastTitle))
+                    {
+                        parentTitle = pe.LastTitle;
+                        parentProject = pe.LastProject ?? "";
+                        return;
+                    }
+                    if (pe.IsSubagent && !string.IsNullOrEmpty(pe.ParentCid))
+                    {
+                        cur = pe.ParentCid;
+                        continue;
+                    }
+                }
+                break;
+            }
+
+            parentTitle = fallbackShort;
         }
 
         private static bool ScanIncremental(string fp, FileCacheEntry entry, long minKeepQ15, long minKeepH1)
@@ -555,11 +737,28 @@ namespace AntigravityAutoCompact
                     item.Title = sb.Title;
                     item.Project = sb.Project ?? "";
                 }
+                else if (!string.IsNullOrEmpty(entry.LastTitle))
+                {
+                    item.InSidebar = false;
+                    item.Title = entry.LastTitle;
+                    item.Project = entry.LastProject ?? "";
+                }
                 else
                 {
                     item.InSidebar = false;
                     item.Title = item.CidShort;
                     item.Project = "";
+                }
+
+                item.IsSubagent = entry.IsSubagent;
+                item.ParentCid = entry.ParentCid ?? "";
+                item.SubagentRole = entry.SubagentRole ?? "";
+                if (item.IsSubagent && !string.IsNullOrEmpty(item.ParentCid))
+                {
+                    string pTitle, pProj;
+                    ResolveParentInfoLocked(item.ParentCid, sidebarMap, out pTitle, out pProj);
+                    item.ParentTitle = pTitle;
+                    item.ParentProject = pProj;
                 }
 
                 foreach (var b in q15Map.Values)
@@ -666,7 +865,13 @@ namespace AntigravityAutoCompact
                     {
                         Offset = GetLong(d, "off"),
                         LastWriteTicks = GetLong(d, "mt"),
-                        LastModel = GetStr(d, "m")
+                        LastModel = GetStr(d, "m"),
+                        MetaProbed = GetLong(d, "mp") != 0,
+                        IsSubagent = GetLong(d, "sub") != 0,
+                        ParentCid = GetStr(d, "pc"),
+                        SubagentRole = GetStr(d, "sr"),
+                        LastTitle = GetStr(d, "lt"),
+                        LastProject = GetStr(d, "lp")
                     };
                     LoadBucketArray(d, "gq15", e.GemQ15);
                     LoadBucketArray(d, "gh1", e.GemH1);
@@ -691,6 +896,12 @@ namespace AntigravityAutoCompact
                         { "off", e.Offset },
                         { "mt", e.LastWriteTicks },
                         { "m", e.LastModel ?? "" },
+                        { "mp", e.MetaProbed ? 1 : 0 },
+                        { "sub", e.IsSubagent ? 1 : 0 },
+                        { "pc", e.ParentCid ?? "" },
+                        { "sr", e.SubagentRole ?? "" },
+                        { "lt", e.LastTitle ?? "" },
+                        { "lp", e.LastProject ?? "" },
                         { "gq15", SerializeBuckets(e.GemQ15) },
                         { "gh1", SerializeBuckets(e.GemH1) },
                         { "cq15", SerializeBuckets(e.ClQ15) },

@@ -17,7 +17,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Antigravity Auto-Compact")]
 [assembly: AssemblyCompany("Illli")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Illli")]
-[assembly: AssemblyVersion("2.5.1.0")]
+[assembly: AssemblyVersion("2.5.2.0")]
 
 namespace AntigravityAutoCompact
 {

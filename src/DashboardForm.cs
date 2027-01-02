@@ -1317,14 +1317,31 @@ namespace AntigravityAutoCompact
                     var badgeRc = new RectangleF(rowRc.Right - rightBadgeW - 8f * s, rowRc.Y + 4f * s, rightBadgeW, 18f * s);
                     float titleW = Math.Max(60f * s, badgeRc.X - leftX - 4f * s);
 
-                    string dispTitle = it.InSidebar
-                        ? it.Title
-                        : (T("[子代理] ", "[子代理] ", "[Sub] ") + it.Title);
-                    if (!string.IsNullOrEmpty(it.Project))
-                        dispTitle += " · " + it.Project;
+                    string dispTitle;
+                    bool isKnownMain = !it.IsSubagent && (it.InSidebar || !string.Equals(it.Title, it.CidShort, StringComparison.OrdinalIgnoreCase));
+                    if (it.IsSubagent)
+                    {
+                        string owner = !string.IsNullOrEmpty(it.ParentTitle)
+                            ? (!string.IsNullOrEmpty(it.ParentProject) ? (it.ParentProject + "/" + it.ParentTitle) : it.ParentTitle)
+                            : "";
+                        string subName = !string.IsNullOrEmpty(it.SubagentRole) ? it.SubagentRole : it.CidShort;
+                        dispTitle = !string.IsNullOrEmpty(owner)
+                            ? (T("[子代理·", "[子代理·", "[Sub·") + owner + "] " + subName)
+                            : (T("[子代理] ", "[子代理] ", "[Sub] ") + subName);
+                    }
+                    else if (isKnownMain)
+                    {
+                        dispTitle = it.Title;
+                        if (!string.IsNullOrEmpty(it.Project))
+                            dispTitle += " · " + it.Project;
+                    }
+                    else
+                    {
+                        dispTitle = T("[历史] ", "[歷史] ", "[Hist] ") + it.Title;
+                    }
 
                     using (var fT = new Font(_fontName, 8.4f, FontStyle.Bold))
-                    using (var bT = new SolidBrush(it.InSidebar ? Color.FromArgb(224, 230, 248) : Color.FromArgb(166, 173, 200)))
+                    using (var bT = new SolidBrush(isKnownMain ? Color.FromArgb(224, 230, 248) : Color.FromArgb(166, 173, 200)))
                     using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                         g.DrawString(dispTitle, fT, bT, new RectangleF(leftX, rowRc.Y + 4f * s, titleW, 17f * s), sf);
 
