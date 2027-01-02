@@ -744,8 +744,8 @@ namespace AntigravityAutoCompact
             object thObj;
             if (pd.TryGetValue("th", out thObj) && thObj != null)
             {
-                var arr = thObj as object[];
-                if (arr != null)
+                var arr = thObj as System.Collections.IEnumerable;
+                if (arr != null && !(thObj is string))
                 {
                     foreach (object itemObj in arr)
                     {

@@ -27,8 +27,9 @@
 - **排队自动强制发送 + 闭环校验**：遇到后台等待（`>_`）导致消息进入「排队消息」时自动点击强制发送（支持重新测距双次补点），通过 UIA `TextPattern` 与排队横幅双重校验提交状态，未确认则 60 秒后智能复检。
 - **无缝切回现场**：发完后按精确 UUID 校验切回原对话、恢复原前台软件与原鼠标位置；若原 Antigravity 处于最小化状态还会自动缩回。
 - **应用内一键自动更新**：启动时后台静默检查 GitHub Releases，发现新版后可在应用内直接下载、校验 PE 签名并原地热替换重启，无需跳转浏览器，配置完整保留。
-- **双层用量与额度监控面板（Antigravity + ChatGPT Codex）**：顶部按应用切换 **Antigravity**（`Gemini` / `Claude / GPT`，支持一键同步官方 5h/周额度）与 **ChatGPT**（自动读取本机 **Codex Desktop** 对话日志的官方 5h/周额度与分对话占比，自动排除 API Key 对话）。
-- **多机额度聚合 + 可选 iOS 桌面小组件**：通过免费 Cloudflare Worker 中转（`/usage`）合并多台 Windows 电脑的 Antigravity 与 Codex 额度消耗并按 `[设备名]` 拆分展示；支持 `usage_sync_url` / `usage_sync_token` 独立配置，让副机只聚合额度、不覆盖主力机的 [iOS 桌面小组件](ios-widget/README.md)（`/push`）。
+- **双层用量与额度监控面板（Antigravity + ChatGPT Codex）**：顶部按应用切换 **Antigravity**（`Gemini` / `Claude / GPT`，支持一键同步官方 5h/周额度，且每次自动 `/compact` 时顺手零打扰搭车刷新）与 **ChatGPT**（自动读取本机 **Codex Desktop** 对话日志的官方 5h/周额度与分对话占比，自动排除 API Key 对话）。
+- **多机额度聚合 + 可选 iOS 桌面小组件**：通过免费 Cloudflare Worker 中转（`/usage`）合并多台 Windows 电脑的 Antigravity 与 Codex 额度消耗，按 `[设备名]` 同色拆分展示明细；支持 `usage_sync_url` / `usage_sync_token` 独立配置，让副机只聚合额度、不覆盖主力机的 [iOS 桌面小组件](ios-widget/README.md)（`/push`）。
+- **跨应用精准消息桥接（Antigravity ↔ ChatGPT Codex Desktop）**：通过 `--bridge list` / `--bridge send` 按精确会话 UUID 在 Antigravity 与 Codex Desktop 之间实时双向传话（发往 Codex 走本地 `codex queue` 零界面干扰；发往 Antigravity 走守护进程实时强制发送），内置防死循环轮次上限与结构化回复信封。
 - **单文件 ~90 KB 零依赖绿色版**：纯原生 C# 编写（直接利用 Windows 10/11 自带的 .NET Framework 4.x，**无需 Python、无需 Node、无需任何运行库**），支持高分屏（Per-Monitor DPI v2）、三语自动适配与开机自启。
 
 ---
@@ -98,6 +99,8 @@
 | `usage_sync_url` / `usage_sync_token` | 可选多机用量聚合地址（`/usage`）与 Bearer Token（留空默认沿用 `sync_url` / `sync_token`；填 `"off"` 可单独关闭多机聚合） |
 | `device_name` | 多机视图里本机的显示名称（如 `"笔记本"`，留空默认使用 Windows 计算机名） |
 | `codex_home` | 可选 Codex 数据目录（如 `"D:\\Codex\\.codex"`；留空自动读取环境变量 `CODEX_HOME`，再回退 `%USERPROFILE%\.codex`） |
+| `bridge_enabled` | 是否启用 Antigravity ↔ Codex 跨应用 `--bridge` 传话功能（默认 `true`） |
+| `bridge_max_rounds` | 同一对会话 30 分钟内的防死循环最大自动互发轮次（默认 `6`） |
 
 ---
 

@@ -199,7 +199,7 @@ namespace AntigravityAutoCompact
             public string Role;
         }
 
-        private const int CacheVersion = 2;
+        private const int CacheVersion = 3;
         private static readonly string CachePath = Path.Combine(AppConfig.BaseDir, "token_stats_cache.json");
         private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -1043,12 +1043,12 @@ namespace AntigravityAutoCompact
         {
             object arrObj;
             if (!d.TryGetValue(key, out arrObj) || arrObj == null) return;
-            var arr = arrObj as object[];
-            if (arr == null) return;
+            var arr = arrObj as System.Collections.IEnumerable;
+            if (arr == null || arrObj is string) return;
             foreach (object rowObj in arr)
             {
-                var row = rowObj as object[];
-                if (row == null || row.Length < 7) continue;
+                var row = rowObj as System.Collections.IList;
+                if (row == null || row.Count < 7) continue;
                 long bk = Convert.ToInt64(row[0], CultureInfo.InvariantCulture);
                 dest[bk] = new BucketAcc
                 {

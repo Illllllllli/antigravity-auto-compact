@@ -17,7 +17,7 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Antigravity Auto-Compact")]
 [assembly: AssemblyCompany("Illli")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Illli")]
-[assembly: AssemblyVersion("2.6.0.0")]
+[assembly: AssemblyVersion("2.7.0.0")]
 
 namespace AntigravityAutoCompact
 {
@@ -144,8 +144,8 @@ namespace AntigravityAutoCompact
                             releaseUrl = urlObj.ToString();
                         if (dict.TryGetValue("assets", out assetsObj) && assetsObj != null)
                         {
-                            var arr = assetsObj as object[];
-                            if (arr != null)
+                            var arr = assetsObj as System.Collections.IEnumerable;
+                            if (arr != null && !(assetsObj is string))
                             {
                                 foreach (object a in arr)
                                 {
@@ -259,6 +259,12 @@ namespace AntigravityAutoCompact
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0].Equals("--bridge", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = BridgeEngine.RunCli(args);
+                return;
+            }
+
             Native.EnableDpiAwareness();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

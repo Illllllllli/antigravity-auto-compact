@@ -33,7 +33,7 @@ namespace AntigravityAutoCompact
             public Dictionary<long, BucketAcc> H1 = new Dictionary<long, BucketAcc>();
         }
 
-        private const int CacheVersion = 1;
+        private const int CacheVersion = 2;
         private const int ReadChunkBytes = 262144; // 256 KB
         private const int MaxInterestingLineBytes = 16384; // token_count lines are ~600 bytes
 
@@ -862,12 +862,12 @@ namespace AntigravityAutoCompact
         {
             object arrObj;
             if (!d.TryGetValue(key, out arrObj) || arrObj == null) return;
-            var arr = arrObj as object[];
-            if (arr == null) return;
+            var arr = arrObj as System.Collections.IEnumerable;
+            if (arr == null || arrObj is string) return;
             foreach (object rowObj in arr)
             {
-                var row = rowObj as object[];
-                if (row == null || row.Length < 6) continue;
+                var row = rowObj as System.Collections.IList;
+                if (row == null || row.Count < 6) continue;
                 long bk = Convert.ToInt64(row[0], CultureInfo.InvariantCulture);
                 dest[bk] = new BucketAcc
                 {

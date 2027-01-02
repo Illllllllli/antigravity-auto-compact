@@ -6,6 +6,11 @@ codex_stats_cache.json
 codex_stats_cache.json.tmp
 remote_usage_cache.json
 remote_usage_cache.json.tmp
+bridge_state.json
+bridge_state.json.tmp
+bridge.log
+bridge_inbox/
+bridge_outbox/
 paused.flag
 keep-console.log
 AntigravityAutoCompact.exe

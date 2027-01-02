@@ -27,8 +27,9 @@ When running multiple concurrent agent threads in Antigravity Desktop:
 - **Force-Send Queued Messages & Closed-Loop Verification**: Automatically clicks the "Send now" button (with fresh-coordinate retry) if a background-waiting (`>_`) thread queues the message, verifies via UIA `TextPattern` & queued-banner checks, and smartly rechecks after 60s if unverified.
 - **Seamless View Restore**: Automatically switches back to the exact original conversation (verified by `Document` URL UUID), restores your previous foreground app & cursor position, and re-minimizes Antigravity if it was minimized.
 - **One-Click In-Place Self-Update**: Silently checks GitHub Releases on startup and supports one-click in-app download, PE signature verification, and seamless restart without leaving your desktop.
-- **Two-Level Usage & Quota Dashboard (Antigravity + ChatGPT Codex)**: Track 5h & weekly quota share per conversation across **Antigravity** (`Gemini` / `Claude / GPT` with 1-click official quota sync) and local **ChatGPT Codex Desktop** (`Codex` ChatGPT OAuth sessions read directly from local rollout logs, automatically excluding API-key turns).
-- **Multi-Device Quota Aggregation & Optional iOS Widget**: Merge Antigravity + Codex usage across multiple Windows PCs through the free Cloudflare Worker relay (`/usage`), with independent `usage_sync_url` / `usage_sync_token` fields so secondary PCs can aggregate quota without overwriting your primary [iOS Home Screen Widget](ios-widget/README.md) (`/push`).
+- **Two-Level Usage & Quota Dashboard (Antigravity + ChatGPT Codex)**: Track 5h & weekly quota share per conversation across **Antigravity** (`Gemini` / `Claude / GPT` with 1-click official quota sync + zero-interruption auto-refresh piggybacked on `/compact`) and local **ChatGPT Codex Desktop** (`Codex` ChatGPT OAuth sessions read directly from local rollout logs, automatically excluding API-key turns).
+- **Multi-Device Quota Aggregation & Optional iOS Widget**: Merge Antigravity + Codex usage across multiple Windows PCs through the free Cloudflare Worker relay (`/usage`), with color-matched per-device thread breakdown and independent `usage_sync_url` / `usage_sync_token` fields so secondary PCs can aggregate quota without overwriting your primary [iOS Home Screen Widget](ios-widget/README.md) (`/push`).
+- **Cross-App Bidirectional Bridge (Antigravity ↔ ChatGPT Codex Desktop)**: Use `--bridge list` / `--bridge send` to route real-time messages by exact conversation UUID between Antigravity and Codex Desktop (`codex queue` zero-UI delivery for Codex; serialized real-time force-send for Antigravity), with anti-loop round limits and structured reply envelopes.
 - **Single ~90 KB Zero-Dependency `.exe`**: Pure C# (.NET Framework 4.x built into Windows 10/11) — **no Python, no Node.js, no runtime install**, Per-Monitor DPI v2, trilingual UI (`en` / `zh-CN` / `zh-TW`), and Start with Windows.
 
 ---
@@ -98,6 +99,8 @@ Changes take effect automatically on the next scan cycle:
 | `usage_sync_url` / `usage_sync_token` | Optional multi-device quota aggregation endpoint (`/usage`) & Bearer token (defaults to `sync_url` / `sync_token` if omitted; set `usage_sync_url` to `"off"` to disable) |
 | `device_name` | Optional display name for this PC in multi-device usage view (defaults to Windows computer name) |
 | `codex_home` | Optional path to local Codex directory (e.g. `"D:\\Codex\\.codex"`; auto-detects `CODEX_HOME` env var, then `%USERPROFILE%\.codex`) |
+| `bridge_enabled` | Enable cross-app `--bridge` messaging between Antigravity and Codex Desktop (default `true`) |
+| `bridge_max_rounds` | Anti-loop round cap per conversation pair within 30 minutes (default `6`) |
 
 ---
 

@@ -246,6 +246,38 @@ namespace AntigravityAutoCompact
             get { return _syncingQuota != 0; }
         }
 
+        private bool ShouldPiggybackOfficialQuota()
+        {
+            if (_syncingQuota != 0) return false;
+            var off = _statsStore.GetOfficialQuota();
+            if (off == null || !off.HasAnyData) return true;
+            DateTime nowUtc = DateTime.UtcNow;
+            if ((nowUtc - off.FetchedAtUtc).TotalSeconds >= 300) return true;
+            if (off.Gemini.Win5h.HasResetTime && off.Gemini.Win5h.ResetsAtUtc <= nowUtc) return true;
+            if (off.Gemini.Weekly.HasResetTime && off.Gemini.Weekly.ResetsAtUtc <= nowUtc) return true;
+            if (off.ClaudeGpt.Win5h.HasResetTime && off.ClaudeGpt.Win5h.ResetsAtUtc <= nowUtc) return true;
+            if (off.ClaudeGpt.Weekly.HasResetTime && off.ClaudeGpt.Weekly.ResetsAtUtc <= nowUtc) return true;
+            return false;
+        }
+
+        private void ApplyPiggybackedOfficialQuota(OfficialQuotaSnapshot res, AppConfig cfg)
+        {
+            if (res == null || !res.HasAnyData) return;
+            try
+            {
+                _statsStore.SetOfficialQuota(res, BrainDir, _cachedSidebar);
+                RefreshAllUsage(cfg, true);
+                Logger.Log(string.Format(
+                    "Official quota synced (on compact): plan='{0}' | Gemini 5h={1:F0}%rem 7d={2:F0}%rem | Claude/GPT 5h={3:F0}%rem 7d={4:F0}%rem",
+                    res.PlanName ?? "",
+                    res.Gemini.Win5h.HasData ? res.Gemini.Win5h.RemainingPct : -1,
+                    res.Gemini.Weekly.HasData ? res.Gemini.Weekly.RemainingPct : -1,
+                    res.ClaudeGpt.Win5h.HasData ? res.ClaudeGpt.Win5h.RemainingPct : -1,
+                    res.ClaudeGpt.Weekly.HasData ? res.ClaudeGpt.Weekly.RemainingPct : -1));
+            }
+            catch { }
+        }
+
         public void SyncOfficialQuotaAsync(Action<OfficialQuotaSnapshot> onComplete)
         {
             if (Interlocked.CompareExchange(ref _syncingQuota, 1, 0) != 0) return;
@@ -548,7 +580,15 @@ namespace AntigravityAutoCompact
         private void SleepInterruptible(int seconds)
         {
             for (int i = 0; i < seconds * 5 && !_stopRequested; i++)
+            {
+                try
+                {
+                    if (BridgeEngine.HasPendingInbox())
+                        BridgeEngine.ProcessPendingInbox(AppConfig.Load());
+                }
+                catch { }
                 Thread.Sleep(200);
+            }
         }
 
         private void RunLoop()
@@ -700,14 +740,20 @@ namespace AntigravityAutoCompact
                                     return new CompactExecResult { Ok = false, Detail = tr["detail_changed"], Tag = "SKIP:CHANGED" };
                                 }
 
+                                bool wantQuota = ShouldPiggybackOfficialQuota();
+                                OfficialQuotaSnapshot piggyQuota;
                                 string outTag = UiaEngine.RunCompactOnSta(
                                     targetCid,
                                     cfg.CommandText,
                                     cfg.ForceSendQueued,
                                     cfg.RestorePreviousView,
-                                    fp);
+                                    fp,
+                                    wantQuota,
+                                    out piggyQuota);
 
                                 Logger.Log(string.Format("Compact result for {0} ({1}): out='{2}'", targetTitle, cidShort, outTag));
+                                if (piggyQuota != null && piggyQuota.HasAnyData)
+                                    ApplyPiggybackedOfficialQuota(piggyQuota, cfg);
                                 if (outTag.StartsWith("OK:FORCE_SENT"))
                                     return new CompactExecResult { Ok = true, Detail = tr["detail_force"], Tag = outTag };
                                 if (outTag.StartsWith("OK:SENT"))
@@ -840,6 +886,7 @@ namespace AntigravityAutoCompact
                                 _recentThreads = postSnaps;
                             MaxCtxK = (postHasSb ? postMaxSb : postMaxAll) / 1000;
                             LastScan = DateTime.Now.ToString("HH:mm:ss");
+                            RefreshAllUsage(cfg, true);
                             NotifyStatus();
                             PushSyncSnapshotAsync(cfg, postSnaps, true);
                         }

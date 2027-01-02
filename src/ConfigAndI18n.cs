@@ -9,7 +9,7 @@ namespace AntigravityAutoCompact
 {
     internal sealed class AppConfig
     {
-        public const string AppVersion = "2.6.0";
+        public const string AppVersion = "2.7.0";
         public const string RepoLatestApi = "https://api.github.com/repos/Illllllllli/antigravity-auto-compact/releases/latest";
         public const string RepoReleasesUrl = "https://github.com/Illllllllli/antigravity-auto-compact/releases/latest";
 
@@ -29,6 +29,8 @@ namespace AntigravityAutoCompact
         public string CodexHome = "";
         public string DeviceId = "";
         public string DeviceName = "";
+        public bool BridgeEnabled = true;
+        public int BridgeMaxRounds = 6;
         public Dictionary<string, int> ThreadOverrides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -52,6 +54,8 @@ namespace AntigravityAutoCompact
             "  \"usage_sync_token\": \"\",\r\n" +
             "  \"codex_home\": \"\",\r\n" +
             "  \"device_name\": \"\",\r\n" +
+            "  \"bridge_enabled\": true,\r\n" +
+            "  \"bridge_max_rounds\": 6,\r\n" +
             "  \"thread_overrides\": {}\r\n" +
             "}\r\n";
 
@@ -93,6 +97,8 @@ namespace AntigravityAutoCompact
                 cfg.CodexHome = GetStr(dict, "codex_home", cfg.CodexHome).Trim();
                 cfg.DeviceId = GetStr(dict, "device_id", cfg.DeviceId).Trim();
                 cfg.DeviceName = GetStr(dict, "device_name", cfg.DeviceName).Trim();
+                cfg.BridgeEnabled = GetBool(dict, "bridge_enabled", cfg.BridgeEnabled);
+                cfg.BridgeMaxRounds = Math.Max(1, Math.Min(30, GetInt(dict, "bridge_max_rounds", cfg.BridgeMaxRounds)));
 
                 object ovObj;
                 if (dict.TryGetValue("thread_overrides", out ovObj) && ovObj != null)
@@ -181,6 +187,10 @@ namespace AntigravityAutoCompact
                     sb.AppendFormat("  \"device_id\": \"{0}\",\r\n", EscapeJsonStr(cfg.DeviceId));
                 if (!string.IsNullOrEmpty(cfg.DeviceName))
                     sb.AppendFormat("  \"device_name\": \"{0}\",\r\n", EscapeJsonStr(cfg.DeviceName));
+                if (!cfg.BridgeEnabled)
+                    sb.Append("  \"bridge_enabled\": false,\r\n");
+                if (cfg.BridgeMaxRounds != 6)
+                    sb.AppendFormat("  \"bridge_max_rounds\": {0},\r\n", cfg.BridgeMaxRounds);
                 sb.Append("  \"thread_overrides\": {");
                 if (cfg.ThreadOverrides != null && cfg.ThreadOverrides.Count > 0)
                 {

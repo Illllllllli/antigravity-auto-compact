@@ -1388,6 +1388,25 @@ namespace AntigravityAutoCompact
             DrawQuotaCard(g, _rcUsageCard5h, T("5h 限额", "5h 限額", "5h Limit"), card5h, _usageApp == 1 ? tealAccent : blueAccent, _usageSort == 0, otherHasOffFor5h);
             DrawQuotaCard(g, _rcUsageCard7d, T("每周限额", "每週限額", "Weekly Limit"), card7d, mauveAccent, _usageSort == 1, otherHasOffFor7d);
 
+            // Build stable device-color map shared between top device strip and thread breakdown rows
+            Color[] devColors = new[]
+            {
+                Color.FromArgb(137, 180, 250),
+                Color.FromArgb(148, 226, 213),
+                Color.FromArgb(249, 226, 175),
+                Color.FromArgb(203, 166, 247)
+            };
+            var devColorMap = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
+            if (pool.Devices != null)
+            {
+                for (int di = 0; di < pool.Devices.Count; di++)
+                {
+                    var ds = pool.Devices[di];
+                    if (ds != null && !string.IsNullOrEmpty(ds.DeviceId))
+                        devColorMap[ds.DeviceId] = devColors[di % devColors.Length];
+                }
+            }
+
             // 4. Optional Multi-device breakdown strip (when All Devices selected & >=2 devices active in this pool)
             if (!_rcDeviceStrip.IsEmpty && pool.Devices != null && pool.Devices.Count >= 2)
             {
@@ -1399,13 +1418,6 @@ namespace AntigravityAutoCompact
                     g.DrawPath(dpen, dp);
                 }
 
-                Color[] devColors = new[]
-                {
-                    Color.FromArgb(137, 180, 250),
-                    Color.FromArgb(148, 226, 213),
-                    Color.FromArgb(249, 226, 175),
-                    Color.FromArgb(203, 166, 247)
-                };
                 int showCnt = Math.Min(3, pool.Devices.Count);
                 float segW = (_rcDeviceStrip.Width - 12f * s) / showCnt;
                 using (var fDev = new Font(_fontName, 7.2f, FontStyle.Bold))
@@ -1543,11 +1555,25 @@ namespace AntigravityAutoCompact
                     long activeCache = _usageSort == 0 ? it.Cache5h : it.Cache7d;
 
                     Color accent = _usageSort == 0 ? (_usageApp == 1 ? tealAccent : blueAccent) : mauveAccent;
+                    if (showDeviceTag && !string.IsNullOrEmpty(it.DeviceId))
+                    {
+                        Color devCol;
+                        if (devColorMap.TryGetValue(it.DeviceId, out devCol))
+                            accent = devCol;
+                    }
 
                     float leftX = rowRc.X + 8f * s;
                     float rightBadgeW = 94f * s;
                     var badgeRc = new RectangleF(rowRc.Right - rightBadgeW - 8f * s, rowRc.Y + 4f * s, rightBadgeW, 18f * s);
-                    float titleW = Math.Max(60f * s, badgeRc.X - leftX - 4f * s);
+                    float titleX = showDeviceTag ? (leftX + 10f * s) : leftX;
+                    float titleW = Math.Max(60f * s, badgeRc.X - titleX - 4f * s);
+
+                    if (showDeviceTag)
+                    {
+                        float dSz = 5.5f * s;
+                        using (var dotB = new SolidBrush(accent))
+                            g.FillEllipse(dotB, leftX + 1f * s, rowRc.Y + 9.5f * s, dSz, dSz);
+                    }
 
                     string dispTitle;
                     bool isKnownMain = !it.IsSubagent && (it.InSidebar || !string.Equals(it.Title, it.CidShort, StringComparison.OrdinalIgnoreCase));
@@ -1582,7 +1608,7 @@ namespace AntigravityAutoCompact
                     using (var fT = new Font(_fontName, 8.4f, FontStyle.Bold))
                     using (var bT = new SolidBrush(it.IsRemote ? Color.FromArgb(196, 206, 232) : (isKnownMain ? Color.FromArgb(224, 230, 248) : Color.FromArgb(166, 173, 200))))
                     using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                        g.DrawString(dispTitle, fT, bT, new RectangleF(leftX, rowRc.Y + 4f * s, titleW, 17f * s), sf);
+                        g.DrawString(dispTitle, fT, bT, new RectangleF(titleX, rowRc.Y + 4f * s, titleW, 17f * s), sf);
 
                     string badgeTxt = activeEst >= 0
                         ? string.Format(CultureInfo.InvariantCulture, "≈{0:F1}% {1}", activeEst, _usageSort == 0 ? "5h" : T("周额", "週額", "wk"))
