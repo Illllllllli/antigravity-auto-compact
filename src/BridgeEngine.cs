@@ -152,6 +152,7 @@ namespace AntigravityAutoCompact
             }
             catch (Exception ex)
             {
+                LogBridge("ERR:EXCEPTION sub=" + sub + " msg=" + ex.Message);
                 WriteOutput("ERR:EXCEPTION " + ex.Message, outFile);
                 return 1;
             }
@@ -304,6 +305,7 @@ namespace AntigravityAutoCompact
             string body = ReadMessageBody(args);
             if (string.IsNullOrEmpty(body))
             {
+                LogBridge("ERR:EMPTY_MESSAGE to=" + toApp + " id=" + targetIdInput);
                 WriteOutput("ERR:EMPTY_MESSAGE (pass --message <text> or --file <path>)", outFile);
                 return 2;
             }
@@ -315,6 +317,7 @@ namespace AntigravityAutoCompact
             string resolvedTargetId, resolvedTargetTitle, resolveErr;
             if (!ResolveTargetId(toApp, targetIdInput, cfg, out resolvedTargetId, out resolvedTargetTitle, out resolveErr))
             {
+                LogBridge("ERR:TARGET_RESOLVE to=" + toApp + " id=" + targetIdInput + " err=" + resolveErr);
                 WriteOutput("ERR:TARGET_RESOLVE " + resolveErr, outFile);
                 return 2;
             }
@@ -455,7 +458,7 @@ namespace AntigravityAutoCompact
             if (!string.IsNullOrEmpty(fromId))
             {
                 sb.AppendLine();
-                sb.AppendFormat("[如需回复对方，请将回复写成 UTF-8 文件后执行: \"{0}\" --bridge send --to {1} --id {2} --from-app {3} --from-id {4} --kind reply --file <回复.md>]\n",
+                sb.AppendFormat("[如需回复对方，请将回复写成 UTF-8 文件后在 PowerShell 执行（务必保留末尾 | Out-String 并确认输出以 OK: 开头）: & \"{0}\" --bridge send --to {1} --id {2} --from-app {3} --from-id {4} --kind reply --file <回复.md> | Out-String]\n",
                     exePath, fromApp, fromId, toApp, targetId);
                 sb.Append("[防循环约定: 仅在确实需要对方继续修改或回答时再发回信；若只是确认收到或评估已通过，请直接汇报给用户，不要回发。]");
             }
